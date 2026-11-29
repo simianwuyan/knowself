@@ -189,38 +189,50 @@ export default function KnowledgeGraph({
     }
 
     const posById = new Map(positioned.map((p) => [p.node.id, p]));
-    // 正交走线：父底部 → 层间通道 → 子顶部；通道 Y 位于目标行上方空隙，不穿节点
-    const edges: { d: string }[] = [];
+    const inLevelIndex = new Map<string, number>();
+    for (const group of order.values()) group.forEach((n, i) => inLevelIndex.set(n.id, i));
+
+    // 正交走线 + 分道：
+    // - 同一目标节点的多条线按源位置排序后提前汇聚到该节点中轴主干（不同高度合并，主干不重合其他线）
+    // - 不同目标节点的水平通道按其在层内的序号错开高度，互不重合
+    const byTarget = new Map<string, { sx: number; sy: number }[]>();
     for (const n of nodes) {
-      const target = posById.get(n.id);
-      if (!target) continue;
-      const tw = widthOf.get(n.id)!;
       for (const p of n.prereqs || []) {
         const pid = idByName.get(p.toLowerCase().replace(/\s+/g, ""));
         const src = pid ? posById.get(pid) : undefined;
         if (!src) continue;
-        const sw = widthOf.get(src.node.id)!;
-        const sx = src.x + sw / 2;
-        const sy = src.y + NODE_H;
-        const tx = target.x + tw / 2;
-        const ty = target.y - 6;
-        if (Math.abs(sx - tx) < 4) {
-          edges.push({ d: `M ${sx} ${sy} L ${tx} ${ty}` });
-          continue;
+        const list = byTarget.get(n.id) || [];
+        list.push({ sx: src.x + widthOf.get(src.node.id)! / 2, sy: src.y + NODE_H });
+        byTarget.set(n.id, list);
+      }
+    }
+    const edges: { d: string }[] = [];
+    for (const [tid, list] of byTarget) {
+      const target = posById.get(tid)!;
+      const tw = widthOf.get(tid)!;
+      const tx = target.x + tw / 2;
+      const ty = target.y - 6;
+      const levelIdx = inLevelIndex.get(tid) || 0;
+      const sorted = list.slice().sort((a, b) => a.sx - b.sx);
+      sorted.forEach((s, k) => {
+        // 通道高度：目标行上方空隙内（90px）；不同目标按层内序号错开，同目标的不同来源再分层
+        const laneY = target.y - 18 - ((levelIdx % 4) * 8 + k * 9);
+        if (Math.abs(s.sx - tx) < 4) {
+          edges.push({ d: `M ${s.sx} ${s.sy} L ${tx} ${ty}` });
+          return;
         }
-        const channelY = target.y - 16;
         edges.push({
           d: roundedPath(
             [
-              { x: sx, y: sy },
-              { x: sx, y: channelY },
-              { x: tx, y: channelY },
+              { x: s.sx, y: s.sy },
+              { x: s.sx, y: laneY },
+              { x: tx, y: laneY },
               { x: tx, y: ty },
             ],
             9
           ),
         });
-      }
+      });
     }
     return { positioned, edges, canvasW: cw, canvasH: ch };
   }, [nodes]);
