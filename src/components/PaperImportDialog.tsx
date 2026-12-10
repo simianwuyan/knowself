@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PaperMeta } from "../types";
 import { detectPaperLookup, fetchPaperMeta } from "../literature";
+import { PAPER_BODY_LIMIT } from "../../shared/paper-excerpts";
 import { useToast } from "../toast";
 
 type Phase = "input" | "loadingMeta" | "confirm" | "analyzing";
@@ -51,9 +52,8 @@ export default function PaperImportDialog({
         authors: [],
         refs: [],
         source: "text",
-        abstract: input.trim().slice(0, 6000),
       };
-      await analyze(m);
+      await analyze(m, input.trim().slice(0, PAPER_BODY_LIMIT));
       return;
     }
     setPhase("loadingMeta");

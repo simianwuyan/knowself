@@ -30,6 +30,11 @@ export interface StudyCard {
   generatedAt: number;
 }
 
+export interface PaperExcerptSource {
+  section: "abstract" | "body";
+  url?: string;
+}
+
 export interface KnowledgeNode {
   id: string;
   name: string;
@@ -42,8 +47,11 @@ export interface KnowledgeNode {
   mastery: Mastery;
   fromPaper?: string; // 来源论文标题（从论文导入的知识点）
   refs?: PaperRef[]; // 参考文献题录（仅 paper 节点）
-  /** 论文原文中与该知识点直接对应的片段（逐字摘录，可能为空） */
+  /** 旧项目可能保存过未经校验的片段，只有带 excerptSource 的片段已核验。 */
   excerpt?: string;
+  excerptSource?: PaperExcerptSource;
+  /** 已完成细化，原节点及其学习记录仍保留。 */
+  expanded?: boolean;
   /** AI 学习卡：概括 + 自测题（用户点进知识点后按需生成） */
   study?: StudyCard;
   /** 与 AI 的讨论记录（最新在尾部，存储时裁剪至最近 40 条） */
@@ -64,6 +72,8 @@ export interface ProjectPaper {
   abstract?: string;
   /** 用户粘贴的正文片段（用于生成 excerpt） */
   extraText?: string;
+  doi?: string;
+  arxivId?: string;
   refs: PaperRef[];
   source: "openalex" | "text";
 }

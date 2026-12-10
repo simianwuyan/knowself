@@ -106,7 +106,7 @@ export async function mockPaperPlan(params: PaperPlanParams): Promise<TreeResult
   await sleep(1500);
   const meta = params.meta;
   const title = meta.title || "Mock 论文";
-  const absSentence = (meta.abstract || "（Mock）这是论文摘要中的示意句子，用于演示原文对应功能。").slice(0, 120);
+  const absSentence = (meta.abstract || meta.extraText || "").slice(0, 120);
   const ref1 = meta.refs[0]?.title || "Mock 引文A：领域奠基工作";
   const ref2 = meta.refs[1]?.title || "Mock 引文B：方法前置论文";
   return {

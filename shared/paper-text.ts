@@ -2,7 +2,7 @@
 // arXiv 官方 HTML 版（arxiv.org/html/{id}）带 CORS 头，浏览器可直连；
 // 抓取后转为纯文本供 AI 整理重要流程与摘录原文片段。
 
-const MAX_CHARS = 30000;
+import { PAPER_BODY_LIMIT } from "./paper-excerpts.ts";
 
 /** 从任意输入（ID/DOI/链接）中提取 arXiv ID */
 export function extractArxivId(input: string): string | null {
@@ -53,5 +53,5 @@ export async function fetchArxivFullText(arxivId: string): Promise<string | null
   if (!html || html.length < 2000) return null;
   const text = htmlToText(html);
   if (text.length < 1500) return null;
-  return text.slice(0, MAX_CHARS);
+  return text.slice(0, PAPER_BODY_LIMIT);
 }

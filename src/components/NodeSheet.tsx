@@ -54,6 +54,10 @@ export default function NodeSheet({
   const prereqNodes = node.prereqs
     .map((p) => allNodes.find((n) => n.name === p))
     .filter((n): n is KnowledgeNode => Boolean(n));
+  const sourceUrl = node.excerptSource?.url;
+  const paperUrl = sourceUrl && /^https:\/\/(doi\.org|arxiv\.org)\//i.test(sourceUrl)
+    ? sourceUrl
+    : undefined;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center">
@@ -85,9 +89,11 @@ export default function NodeSheet({
             <p className="text-sm leading-relaxed text-slate-600">{node.description}</p>
           )}
 
-          {node.excerpt && (
+          {node.excerpt && node.excerptSource && (
             <div>
-              <h4 className="text-xs font-semibold text-slate-400">📌 论文对应片段</h4>
+              <h4 className="text-xs font-semibold text-slate-500">
+                {node.excerptSource.section === "abstract" ? "摘要摘录" : "正文摘录"} · 已核验
+              </h4>
               <blockquote
                 className={`mt-2 rounded-xl border-l-4 bg-indigo-50/70 p-3 text-sm leading-relaxed text-slate-700 ${
                   node.kind === "formula"
@@ -97,10 +103,21 @@ export default function NodeSheet({
               >
                 {node.excerpt}
               </blockquote>
-              {node.fromPaper && (
-                <p className="mt-1 text-[11px] text-slate-400">摘自：《{node.fromPaper}》</p>
-              )}
+              <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-slate-500">
+                {node.fromPaper && <span>《{node.fromPaper}》</span>}
+                {paperUrl && (
+                  <a href={paperUrl} target="_blank" rel="noopener noreferrer" className="text-indigo-700 underline">
+                    打开论文
+                  </a>
+                )}
+              </div>
             </div>
+          )}
+          {node.excerpt && !node.excerptSource && (
+            <details className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              <summary className="cursor-pointer font-medium">旧版 AI 片段 · 未核验</summary>
+              <p className="mt-2 whitespace-pre-wrap leading-relaxed">{node.excerpt}</p>
+            </details>
           )}
 
           <div>
@@ -263,10 +280,10 @@ export default function NodeSheet({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={onExpand}
-              disabled={busy || node.mastery === "mastered"}
+              disabled={busy || node.mastery === "mastered" || node.expanded}
               className="rounded-xl bg-indigo-600 px-3 py-3 text-xs font-semibold text-white active:bg-indigo-700 disabled:bg-slate-300"
             >
-              ✨ AI 细化为子知识点
+              {node.expanded ? "已细化" : "✨ AI 细化为子知识点"}
             </button>
             <button
               onClick={onMoreResources}

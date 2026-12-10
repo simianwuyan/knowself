@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PaperMeta, ProjectPaper } from "../types";
 import { backendMode, createProject, generateTree, fetchSettings } from "../api";
 import { detectPaperLookup, fetchPaperMeta } from "../literature";
 import { extractArxivId, fetchArxivFullText } from "../../shared/paper-text";
+import { PAPER_BODY_LIMIT } from "../../shared/paper-excerpts";
 import { useToast } from "../toast";
 
 const STATUS_TEXTS = [
@@ -32,8 +33,11 @@ export default function CreateProject() {
   const [paperError, setPaperError] = useState("");
   const [extraText, setExtraText] = useState("");
   const [autoText, setAutoText] = useState<string | null>(null);
+  const [arxivId, setArxivId] = useState<string>();
   const [autoTextState, setAutoTextState] = useState<"idle" | "loading" | "ok" | "none">("idle");
   const [manualOpen, setManualOpen] = useState(false);
+  const paperRequest = useRef(0);
+  const waitingForPaper = mode === "paper" && autoTextState === "loading" && !extraText.trim();
 
   useEffect(() => {
     fetchSettings()
@@ -55,7 +59,11 @@ export default function CreateProject() {
       toast("请先粘贴论文网址、DOI、arXiv ID 或标题", "error");
       return;
     }
+    const request = ++paperRequest.current;
     setPaperError("");
+    setAutoText(null);
+    setArxivId(undefined);
+    setAutoTextState("none");
     const lookup = detectPaperLookup(paperInput);
     if (!lookup) {
       // 长文本 → 直接作为素材
@@ -64,50 +72,41 @@ export default function CreateProject() {
         authors: [],
         refs: [],
         source: "text",
-        abstract: paperInput.trim().slice(0, 6000),
       });
+      setExtraText(paperInput.trim().slice(0, PAPER_BODY_LIMIT));
       setPaperPhase("confirm");
       return;
     }
     setPaperPhase("loadingMeta");
     try {
       const m = await fetchPaperMeta(lookup);
+      if (request !== paperRequest.current) return;
       setPaperMeta(m);
       setPaperPhase("confirm");
       // 后台自动抓取 arXiv 全文（AI 整理重要流程与摘录原文片段用）
-      const arxivId =
+      const id =
         lookup.kind === "arxiv"
           ? lookup.id
           : m.doi
             ? extractArxivId(m.doi)
             : extractArxivId(paperInput);
-      if (arxivId) {
+      if (id) {
+        setArxivId(id);
         setAutoTextState("loading");
-        fetchArxivFullText(arxivId)
-          .then((text) => {
-            if (text) {
-              setAutoText(text);
-              setAutoTextState("ok");
-            } else {
-              setAutoText(null);
-              setAutoTextState("none");
-            }
-          })
-          .catch(() => {
-            setAutoText(null);
-            setAutoTextState("none");
-          });
-      } else {
-        setAutoText(null);
-        setAutoTextState("none");
+        const text = await fetchArxivFullText(id).catch(() => null);
+        if (request !== paperRequest.current) return;
+        setAutoText(text);
+        setAutoTextState(text ? "ok" : "none");
       }
     } catch (e) {
+      if (request !== paperRequest.current) return;
       setPaperError(e instanceof Error ? e.message : "查询失败");
       setPaperPhase("input");
     }
   }
 
   async function submit() {
+    if (waitingForPaper) return;
     if (busy) return;
     if (mode === "paper") {
       if (!paperMeta) {
@@ -130,6 +129,8 @@ export default function CreateProject() {
               venue: paperMeta.venue,
               abstract: paperMeta.abstract,
               extraText: extraText.trim() || autoText || undefined,
+              doi: paperMeta.doi,
+              arxivId,
               refs: paperMeta.refs,
               source: paperMeta.source,
             }
@@ -246,8 +247,13 @@ export default function CreateProject() {
                   </div>
                   <button
                     onClick={() => {
+                      paperRequest.current++;
                       setPaperPhase("input");
                       setPaperMeta(null);
+                      setExtraText("");
+                      setAutoText(null);
+                      setAutoTextState("idle");
+                      setArxivId(undefined);
                     }}
                     className="mt-2 text-xs text-indigo-600 active:text-indigo-700"
                   >
@@ -273,7 +279,7 @@ export default function CreateProject() {
                   }`}
                 >
                   {autoTextState === "loading" && "🔄 正在自动获取论文全文（arXiv），AI 将据此整理重要流程部分…"}
-                  {autoTextState === "ok" && "✓ 已自动获取论文全文，AI 将整理出核心流程、公式与实验部分，并逐字摘录原文片段——无需你手动输入"}
+                  {autoTextState === "ok" && "✓ 已获取 arXiv 正文，生成时会核对摘录能否在提供的正文或摘要中找到"}
                   {autoTextState === "none" && "未找到在线全文（部分老论文无 HTML 版），将基于摘要生成；也可在下方手动补充论文内容"}
                 </div>
 
@@ -291,7 +297,7 @@ export default function CreateProject() {
                     value={extraText}
                     onChange={(e) => setExtraText(e.target.value)}
                     rows={4}
-                    maxLength={20000}
+                    maxLength={PAPER_BODY_LIMIT}
                     placeholder="自动获取失败或想聚焦特定章节时，再粘贴论文对应部分"
                     className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-white p-3 text-sm outline-none focus:border-indigo-400"
                   />
@@ -364,9 +370,10 @@ export default function CreateProject() {
         ) : (
           <button
             onClick={submit}
-            className="w-full rounded-full bg-indigo-600 py-3.5 text-center text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 active:bg-indigo-700"
+            disabled={waitingForPaper}
+            className="w-full rounded-full bg-indigo-600 py-3.5 text-center text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 active:bg-indigo-700 disabled:opacity-50"
           >
-            {mode === "paper" ? "AI 生成论文学习路线" : "AI 生成知识清单"}
+            {waitingForPaper ? "正在获取论文正文…" : mode === "paper" ? "AI 生成论文学习路线" : "AI 生成知识清单"}
           </button>
         )}
       </div>

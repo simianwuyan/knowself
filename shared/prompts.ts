@@ -1,5 +1,6 @@
 // AI 提示词集中管理（server 与浏览器本地模式共用）
 import type { KnowledgeNode, PaperMeta, Project, ProjectPaper, TreeParams } from "./types.ts";
+import { paperExcerptSections, showPaperExcerptSections } from "./paper-excerpts.ts";
 
 export const IMPORTANCE_DESC = `importance 取值三选一：
 - "core"：不掌握就无法读懂该方向论文的地基
@@ -97,8 +98,7 @@ export function userPromptForPaperAnalysis({ meta, direction, extraText }: { met
 论文标题：${meta.title}
 作者：${meta.authors.join("、") || "（无）"}
 年份/期刊：${[meta.year, meta.venue].filter(Boolean).join(" / ") || "（无）"}
-摘要：${meta.abstract || "（无）"}
-${extraText ? `\n正文片段（用户粘贴）：\n${extraText.slice(0, 6000)}` : ""}
+${showPaperExcerptSections(paperExcerptSections(meta, extraText))}
 参考文献题录（真实引文数据，keyRefs 只能从中选）：
 ${meta.refs.length ? meta.refs.map((r, i) => `${i + 1}. ${r.title}${r.year ? ` (${r.year})` : ""}`).join("\n") : "（未提供，keyRefs 返回空数组）"}`;
 }
@@ -126,8 +126,7 @@ export function userPromptForPaperPlan({ meta, direction, background, goal }: { 
 科研方向：${direction || "（未提供）"}
 读者背景：${background || "（未提供，按零基础/低年级研究生处理）"}
 学习目标：${goal || "（未提供，按「彻底读懂并复现这篇论文」处理）"}
-摘要：${meta.abstract || "（无）"}
-${meta.extraText ? `\n正文片段（excerpt 必须逐字摘自摘要或以下正文）：\n${meta.extraText.slice(0, 8000)}` : "\n（未提供正文，excerpt 只能摘自摘要）"}
+${showPaperExcerptSections(paperExcerptSections(meta, meta.extraText))}
 参考文献题录（必读引文只能从中选）：
 ${meta.refs.length ? meta.refs.map((r, i) => `${i + 1}. ${r.title}${r.year ? ` (${r.year})` : ""}`).join("\n") : "（未提供）"}`;
 }
@@ -146,7 +145,7 @@ export function systemPromptForNodeChat(): string {
 export function userPromptForNodeChat({ node, project, message }: { node: KnowledgeNode; project: Project; message: string }): string {
   return `【讨论对象】知识节点：${node.name}（类型：${node.kind || "concept"}）
 【节点描述】${node.description || "（无）"}
-${node.excerpt ? `【论文原文片段】${node.excerpt.slice(0, 800)}` : ""}
+${node.excerptSource && node.excerpt ? `【已核验论文片段】${node.excerpt}` : ""}
 ${node.study?.summary ? `【已有概括】${node.study.summary.slice(0, 800)}` : ""}
 ${project.paper ? `【所属论文】${project.paper.title}${project.paper.abstract ? `——摘要：${project.paper.abstract.slice(0, 600)}` : ""}` : `【科研方向】${project.direction || "（未设置）"}`}
 【用户的新消息】
@@ -192,7 +191,7 @@ export function userPromptForLiteratureClassify({ node, project, candidates }: {
 ${project.paper ? `所属论文：${project.paper.title}` : ""}
 知识节点：${node.name}（类型：${node.kind || "concept"}）
 节点描述：${node.description || "（无）"}
-${node.excerpt ? `论文原文片段：${node.excerpt.slice(0, 500)}` : ""}
+${node.excerptSource && node.excerpt ? `已核验论文片段：${node.excerpt.slice(0, 500)}` : ""}
 
 候选文献列表（真实学术库数据）：
 ${candidates.map((c, i) => `${i + 1}. ${c.title}${c.year ? ` (${c.year})` : ""}`).join("\n")}`;
@@ -214,7 +213,7 @@ export function userPromptForStudyCard({ node, project }: { node: KnowledgeNode;
   return `科研方向：${project.direction || project.title}
 知识节点：${node.name}（类型：${node.kind || "concept"}）
 节点描述：${node.description || "（无）"}
-${node.excerpt ? `论文原文片段：${node.excerpt}` : ""}
+${node.excerptSource && node.excerpt ? `已核验论文片段：${node.excerpt}` : ""}
 用户当前掌握状态：${node.mastery === "mastered" ? "已掌握（出题可更深入）" : node.mastery === "partial" ? "部分掌握（重点查漏）" : "未掌握（从基础问起）"}`;
 }
 

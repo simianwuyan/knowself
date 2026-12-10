@@ -21,7 +21,8 @@ import {
   nodeChatAI,
   compareChatAI,
 } from "../../shared/ai-client";
-import { mergePaperAnalysis, normName } from "../../shared/merge";
+import { mergePaperAnalysis } from "../../shared/merge";
+import { addRefinement, appendResources, markProjectUpdated, mergeGeneratedTree } from "../../shared/project-updates";
 import { smartLiterature as smartLiteratureAI } from "../../shared/lit-recommend";
 import { encryptWithPin, decryptWithPin } from "../crypto";
 
@@ -126,6 +127,32 @@ function putProject(p: Project): Project {
   return p;
 }
 
+function writeProjects<T>(write: () => T): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(LS_PROJECTS, write) : Promise.resolve().then(write);
+}
+
+function commitProject(id: string, update: (project: Project) => void): Promise<Project> {
+  return writeProjects(() => {
+    const project = loadProject(id);
+    update(project);
+    markProjectUpdated(project);
+    return putProject(project);
+  });
+}
+
+function findNode(project: Project, id: string): KnowledgeNode {
+  const node = project.nodes.find((n) => n.id === id);
+  if (!node) throw new Error("节点不存在");
+  return node;
+}
+
+function findComparison(project: Project, id: string) {
+  const comparison = project.comparisons?.find((c) => c.id === id);
+  if (!comparison) throw new Error("对比记录不存在");
+  return comparison;
+}
+
 function toSummary(p: Project): ProjectSummary {
   const nodes = p.nodes || [];
   return {
@@ -228,7 +255,7 @@ export const localBackend: Backend = {
       createdAt: now,
       updatedAt: now,
     };
-    return putProject(project);
+    return writeProjects(() => putProject(project));
   },
 
   async generateTree(id) {
@@ -246,51 +273,36 @@ export const localBackend: Backend = {
           background: project.background,
           goal: project.goal,
         });
-    // 重新生成时按名称继承旧的掌握状态
-    const oldMastery = new Map(
-      (project.nodes || []).map((n) => [normName(n.name), n.mastery])
-    );
-    project.nodes = tree.nodes.map((n) => ({
-      ...n,
-      id: newId(),
-      mastery: (oldMastery.get(normName(n.name)) || "unknown") as Mastery,
-    }));
-    project.title = tree.title || project.title;
-    project.summary = tree.summary || "";
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(id, (latest) => mergeGeneratedTree(latest, project, tree));
   },
 
   async renameProject(id, title) {
-    const project = loadProject(id);
-    project.title = title.trim().slice(0, 60);
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(id, (project) => {
+      project.title = title.trim().slice(0, 60);
+    });
   },
 
   async deleteProject(id) {
-    const all = loadAllProjects();
-    delete all[id];
-    saveAllProjects(all);
-    return null;
+    return writeProjects(() => {
+      const all = loadAllProjects();
+      delete all[id];
+      saveAllProjects(all);
+      return null;
+    });
   },
 
   async setNodeMastery(pid, nid, mastery) {
-    const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
     if (!["unknown", "partial", "mastered"].includes(mastery)) {
       throw new Error("非法的掌握状态");
     }
-    node.mastery = mastery as Mastery;
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (project) => {
+      findNode(project, nid).mastery = mastery as Mastery;
+    });
   },
 
   async addNode(pid, input) {
-    const project = loadProject(pid);
     if (!input.name || !input.name.trim()) throw new Error("请填写知识点名称");
-    project.nodes.push({
+    const node: KnowledgeNode = {
       id: newId(),
       name: input.name.trim().slice(0, 80),
       description: (input.description || "").trim(),
@@ -305,64 +317,39 @@ export const localBackend: Backend = {
       estHours: Math.max(0, Math.round(Number(input.estHours)) || 5),
       resources: [],
       mastery: "unknown",
-    });
-    project.updatedAt = Date.now();
-    return putProject(project);
+    };
+    return commitProject(pid, (project) => { project.nodes.push(node); });
   },
 
   async deleteNode(pid, nid) {
-    const project = loadProject(pid);
-    const before = project.nodes.length;
-    project.nodes = project.nodes.filter((n) => n.id !== nid);
-    if (project.nodes.length === before) throw new Error("节点不存在");
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (project) => {
+      findNode(project, nid);
+      project.nodes = project.nodes.filter((n) => n.id !== nid);
+    });
   },
 
   async expandNode(pid, nid) {
     const project = loadProject(pid);
-    const idx = project.nodes.findIndex((n) => n.id === nid);
-    if (idx === -1) throw new Error("节点不存在");
-    const node = project.nodes[idx];
+    const node = findNode(project, nid);
+    if (node.expanded) return project;
     const { settings, useMock } = settingsWith();
     const { children } = await expandNodeAI(settings, useMock, node, project);
-    const newNodes: KnowledgeNode[] = children.map((c) => ({
-      ...c,
-      // 子节点继承原节点的上游前置 + 子节点间依赖
-      prereqs: Array.from(new Set([...(node.prereqs || []), ...c.prereqs])).filter(
-        (p) => p !== node.name
-      ),
-      id: newId(),
-      mastery: "unknown",
-    }));
-    project.nodes.splice(idx, 1, ...newNodes);
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (latest) => addRefinement(latest, findNode(latest, nid), children));
   },
 
   async recommendResources(pid, nid) {
     const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
+    const node = findNode(project, nid);
     const { settings, useMock } = settingsWith();
     const { resources } = await recommendResourcesAI(settings, useMock, node, project);
-    const existing = new Set((node.resources || []).map((r) => normName(r.title)));
-    node.resources = [...(node.resources || []), ...resources.filter((r) => !existing.has(normName(r.title)))];
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (latest) => appendResources(findNode(latest, nid), resources));
   },
 
   async addResource(pid, nid, resource) {
-    const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
     if (!resource || !resource.title?.trim()) throw new Error("资料标题为空");
-    const existing = new Set((node.resources || []).map((r) => normName(r.title)));
-    if (!existing.has(normName(resource.title))) {
-      node.resources = [...(node.resources || []), { ...resource, title: resource.title.trim() }];
-    }
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (project) =>
+      appendResources(findNode(project, nid), [{ ...resource, title: resource.title.trim() }])
+    );
   },
 
   async analyzePaper(pid, input) {
@@ -373,9 +360,12 @@ export const localBackend: Backend = {
       direction: input.direction || project.direction,
       extraText: input.extraText,
     });
-    const outcome = mergePaperAnalysis(project, analysis, input.meta);
-    putProject(project);
-    return { project: { ...project }, addedCount: outcome.addedCount, skipped: outcome.skipped };
+    return writeProjects(() => {
+      const latest = loadProject(pid);
+      const { addedCount, skipped } = mergePaperAnalysis(latest, analysis, input.meta);
+      markProjectUpdated(latest);
+      return { project: putProject(latest), addedCount, skipped };
+    });
   },
 
   async compareNodes(pid, nodeIds) {
@@ -389,35 +379,33 @@ export const localBackend: Backend = {
 
   async smartLiterature(pid, nid, query) {
     const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
+    const node = findNode(project, nid);
     const { settings, useMock } = settingsWith();
     return smartLiteratureAI(settings, useMock, { node, project, query });
   },
 
   async chatWithNode(pid, nid, message) {
     const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
+    const node = findNode(project, nid);
     const msg = message.trim();
     if (!msg) throw new Error("消息不能为空");
     const { settings, useMock } = settingsWith();
     const history = (node.chat || []).slice(-10);
     const reply = await nodeChatAI(settings, useMock, { node, project, history, message: msg });
-    node.chat = [
-      ...(node.chat || []),
-      { role: "user" as const, content: msg, ts: Date.now() },
-      { role: "assistant" as const, content: reply, ts: Date.now() },
-    ].slice(-40);
-    project.updatedAt = Date.now();
-    putProject(project);
-    return { project: { ...project }, reply };
+    const updated = await commitProject(pid, (latest) => {
+      const target = findNode(latest, nid);
+      target.chat = [
+        ...(target.chat || []),
+        { role: "user" as const, content: msg, ts: Date.now() },
+        { role: "assistant" as const, content: reply, ts: Date.now() },
+      ].slice(-40);
+    });
+    return { project: updated, reply };
   },
 
   async chatWithComparison(pid, cid, message) {
     const project = loadProject(pid);
-    const comp = (project.comparisons || []).find((c) => c.id === cid);
-    if (!comp) throw new Error("对比记录不存在");
+    const comp = findComparison(project, cid);
     const msg = message.trim();
     if (!msg) throw new Error("消息不能为空");
     const { settings, useMock } = settingsWith();
@@ -428,14 +416,15 @@ export const localBackend: Backend = {
       history,
       message: msg,
     });
-    comp.chat = [
-      ...(comp.chat || []),
-      { role: "user" as const, content: msg, ts: Date.now() },
-      { role: "assistant" as const, content: reply, ts: Date.now() },
-    ].slice(-40);
-    project.updatedAt = Date.now();
-    putProject(project);
-    return { project: { ...project }, reply };
+    const updated = await commitProject(pid, (latest) => {
+      const target = findComparison(latest, cid);
+      target.chat = [
+        ...(target.chat || []),
+        { role: "user" as const, content: msg, ts: Date.now() },
+        { role: "assistant" as const, content: reply, ts: Date.now() },
+      ].slice(-40);
+    });
+    return { project: updated, reply };
   },
 
   async chatCompareEphemeral(_pid, input) {
@@ -451,35 +440,33 @@ export const localBackend: Backend = {
 
   async generateStudyCard(pid, nid) {
     const project = loadProject(pid);
-    const node = project.nodes.find((n) => n.id === nid);
-    if (!node) throw new Error("节点不存在");
+    const node = findNode(project, nid);
     const { settings, useMock } = settingsWith();
     const card = await generateStudyCardAI(settings, useMock, node, project);
-    node.study = card;
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (latest) => {
+      const target = findNode(latest, nid);
+      if (!target.study || target.study.generatedAt <= card.generatedAt) target.study = card;
+    });
   },
 
   async saveComparison(pid, input) {
-    const project = loadProject(pid);
-    if (!project.comparisons) project.comparisons = [];
-    project.comparisons.unshift({
+    const comparison = {
       id: crypto.randomUUID(),
       nodeNames: input.nodeNames,
       text: input.text,
       questions: input.questions,
       chat: input.chat,
       createdAt: Date.now(),
+    };
+    return commitProject(pid, (project) => {
+      (project.comparisons ??= []).unshift(comparison);
     });
-    project.updatedAt = Date.now();
-    return putProject(project);
   },
 
   async deleteComparison(pid, cid) {
-    const project = loadProject(pid);
-    project.comparisons = (project.comparisons || []).filter((c) => c.id !== cid);
-    project.updatedAt = Date.now();
-    return putProject(project);
+    return commitProject(pid, (project) => {
+      project.comparisons = (project.comparisons || []).filter((c) => c.id !== cid);
+    });
   },
 
   async exportAll() {
@@ -514,7 +501,7 @@ export const localBackend: Backend = {
     }
     const all: Record<string, Project> = {};
     for (const p of projects) all[p.id] = p;
-    saveAllProjects(all);
+    await writeProjects(() => saveAllProjects(all));
     if (parsed.settings) {
       const s = loadSettingsRaw();
       if (typeof parsed.settings.baseUrl === "string") s.baseUrl = parsed.settings.baseUrl;

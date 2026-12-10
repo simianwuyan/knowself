@@ -69,6 +69,5 @@ export function mergePaperAnalysis(
   }
 
   project.nodes = [...project.nodes, ...added];
-  project.updatedAt = Date.now();
   return { nodes: project.nodes, addedCount: added.length, skipped };
 }

@@ -44,7 +44,7 @@ export default function App() {
       <div className="mx-auto min-h-full max-w-2xl bg-slate-50 text-slate-900 shadow-xl">
         {route.page === "list" && <ProjectList />}
         {route.page === "new" && <CreateProject />}
-        {route.page === "project" && <ProjectDetail id={route.id} />}
+        {route.page === "project" && <ProjectDetail key={route.id} id={route.id} />}
         {route.page === "settings" && <SettingsPage />}
       </div>
     </ToastProvider>

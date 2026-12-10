@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { markProjectUpdated } from "../shared/project-updates.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(__dirname, "..", "data");
@@ -95,6 +96,7 @@ export function getProject(id) {
 }
 
 export function saveProject(project) {
+  markProjectUpdated(project);
   writeJson(projectFile(project.id), project);
   return project;
 }

@@ -98,6 +98,10 @@ export default function ProjectDetail({ id }: { id: string }) {
   const [isMock, setIsMock] = useState(false);
   const [newCompChat, setNewCompChat] = useState<ChatMessage[]>([]);
 
+  function applyProject(next: Project) {
+    setProject((current) => current && current.updatedAt > next.updatedAt ? current : next);
+  }
+
   useEffect(() => {
     fetchSettings()
       .then((s) => setIsMock(s.isMock))
@@ -114,7 +118,7 @@ export default function ProjectDetail({ id }: { id: string }) {
     fetchProject(id)
       .then((p) => {
         if (!cancelled) {
-          setProject(p);
+          applyProject(p);
           setError("");
         }
       })
@@ -135,7 +139,7 @@ export default function ProjectDetail({ id }: { id: string }) {
     setBusy(true);
     try {
       const p = await fn();
-      setProject(p);
+      applyProject(p);
       if (okMsg) toast(okMsg, "success");
     } catch (e) {
       toast(e instanceof Error ? e.message : "操作失败", "error");
@@ -146,15 +150,14 @@ export default function ProjectDetail({ id }: { id: string }) {
 
   async function regenerate() {
     if (
-      !window.confirm(
-        "重新生成会替换当前知识清单（相同名称的知识点会保留掌握状态）。继续？"
-      )
+      project?.nodes.length &&
+      !window.confirm("AI 会补充缺少的知识点并更新概览。已有知识点和学习记录会保留。继续？")
     )
       return;
     setGenerating(true);
     try {
       const p = await generateTree(id);
-      setProject(p);
+      applyProject(p);
       toast("知识清单已更新", "success");
     } catch (e) {
       toast(e instanceof Error ? e.message : "生成失败", "error");
@@ -170,7 +173,7 @@ export default function ProjectDetail({ id }: { id: string }) {
     if (!title || !title.trim() || title.trim() === project.title) return;
     try {
       const p = await renameProject(id, title.trim());
-      setProject(p);
+      applyProject(p);
       toast("已重命名", "success");
     } catch (e) {
       toast(e instanceof Error ? e.message : "重命名失败", "error");
@@ -197,7 +200,7 @@ export default function ProjectDetail({ id }: { id: string }) {
         direction: project?.direction || "",
         extraText: input.extraText,
       });
-      setProject(result.project);
+      applyProject(result.project);
       return { addedCount: result.addedCount, skipped: result.skipped };
     } finally {
       setBusy(false);
@@ -236,7 +239,7 @@ export default function ProjectDetail({ id }: { id: string }) {
         questions: comparison.questions,
         chat: newCompChat,
       });
-      setProject(p);
+      applyProject(p);
       setComparison(null);
       setNewCompChat([]);
       toast("对比已保存（含讨论记录）", "success");
@@ -645,12 +648,10 @@ export default function ProjectDetail({ id }: { id: string }) {
           onExpand={() => {
             if (
               window.confirm(
-                `将「${sheetNode.name}」细化为若干子知识点？原知识点会被子知识点替换。`
+                `在「${sheetNode.name}」之前安排子知识点？现有前置关系和学习记录会保留。`
               )
             ) {
-              run(() => expandNode(id, sheetNode.id), "已细化").then(() =>
-                setSheetNodeId(null)
-              );
+              void run(() => expandNode(id, sheetNode.id), "已细化");
             }
           }}
           onMoreResources={() => run(() => recommendResources(id, sheetNode.id), "资料已追加")}

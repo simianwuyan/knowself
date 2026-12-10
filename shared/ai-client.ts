@@ -52,6 +52,8 @@ import {
   mockCompareChat,
 } from "./mock.ts";
 import { searchWorks } from "./lit-search.ts";
+import { paperExcerptSections, verifyPaperExcerpt } from "./paper-excerpts.ts";
+import { normName } from "./merge.ts";
 
 const TIMEOUT_MS = 120_000;
 
@@ -190,13 +192,6 @@ function cleanHours(v: unknown, fallback: number): number {
   return Math.min(50, Math.max(0.5, Math.round(n * 2) / 2));
 }
 
-/** 论文原文片段：截断至 800 字 */
-function cleanExcerpt(v: unknown): string | undefined {
-  if (typeof v !== "string" || !v.trim()) return undefined;
-  const t = v.trim().slice(0, 800);
-  return t || undefined;
-}
-
 export function cleanResources(list: unknown): Resource[] {
   return Array.isArray(list)
     ? list
@@ -216,17 +211,22 @@ export function cleanResources(list: unknown): Resource[] {
 }
 
 export function cleanPrereqs(list: unknown, validNames: Set<string>): string[] {
-  return Array.isArray(list)
-    ? list
-        .filter(
-          (p): p is string =>
-            typeof p === "string" && validNames.has(p.trim())
-        )
-        .map((p) => p.trim())
-    : [];
+  if (!Array.isArray(list)) return [];
+  const namesByKey = new Map([...validNames].map((name) => [normName(name), name]));
+  const resolved = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const name = validNames.has(item.trim()) ? item.trim() : namesByKey.get(normName(item));
+    if (name) resolved.add(name);
+  }
+  return [...resolved];
 }
 
-export function normalizeTree(json: Record<string, unknown>, params: TreeParams): TreeResult {
+export function normalizeTree(
+  json: Record<string, unknown>,
+  params: TreeParams,
+  sections: ReturnType<typeof paperExcerptSections> = []
+): TreeResult {
   const nodes = Array.isArray(json.nodes) ? json.nodes : [];
   if (nodes.length < 5) throw new Error("AI 生成的知识节点过少，请重试");
   const names = new Set(
@@ -247,7 +247,7 @@ export function normalizeTree(json: Record<string, unknown>, params: TreeParams)
       prereqs: cleanPrereqs(n.prereqs, names),
       estHours: cleanHours(n.estHours, 1.5),
       resources: cleanResources(n.resources),
-      excerpt: cleanExcerpt(n.excerpt),
+      ...verifyPaperExcerpt(n.excerpt, sections),
     }));
   return {
     title:
@@ -282,14 +282,24 @@ export async function generatePaperPlanAI(
   useMock: boolean | undefined,
   params: PaperPlanParams
 ): Promise<TreeResult> {
-  if (isMockSettings(settings, useMock)) return mockPaperPlan(params);
+  const sections = paperExcerptSections(params.meta, params.meta.extraText);
+  if (isMockSettings(settings, useMock)) {
+    const tree = await mockPaperPlan(params);
+    return {
+      ...tree,
+      nodes: tree.nodes.map(({ excerpt, ...node }) => ({
+        ...node,
+        ...verifyPaperExcerpt(excerpt, sections),
+      })),
+    };
+  }
   const json = await chatJson(
     settings,
     systemPromptForPaperPlan(),
     userPromptForPaperPlan(params),
     { temperature: 0.4 }
   );
-  return normalizeTree(json, { direction: params.meta.title });
+  return normalizeTree(json, { direction: params.meta.title }, sections);
 }
 
 export async function expandNodeAI(
@@ -404,6 +414,7 @@ function cleanNodeList(
   list: unknown,
   validNames: Set<string>,
   defaultHours: number,
+  sections: ReturnType<typeof paperExcerptSections>,
   fromPaper?: string
 ): Omit<KnowledgeNode, "id" | "mastery">[] {
   return (Array.isArray(list) ? list : [])
@@ -419,7 +430,7 @@ function cleanNodeList(
       prereqs: cleanPrereqs(n.prereqs, validNames),
       estHours: cleanHours(n.estHours, defaultHours),
       resources: cleanResources(n.resources),
-      excerpt: cleanExcerpt(n.excerpt),
+      ...verifyPaperExcerpt(n.excerpt, sections),
       ...(fromPaper ? { fromPaper } : {}),
     }));
 }
@@ -460,8 +471,9 @@ export async function analyzePaperAI(
   );
   // 两遍扫描：先收集全部节点名，再清洗，保证节点间互相引用不被误删
   const validNames = new Set([paperName, ...refTitles, ...nodeNames]);
-  const nodes = cleanNodeList(rawNodes, validNames, 1.5, paperName);
-  const paperNode = cleanNodeList([{ ...pn, kind: "paper", importance: "core" }], validNames, 4)[0];
+  const sections = paperExcerptSections(input.meta, input.extraText);
+  const nodes = cleanNodeList(rawNodes, validNames, 1.5, sections, input.meta.title);
+  const paperNode = cleanNodeList([{ ...pn, kind: "paper", importance: "core" }], validNames, 4, sections)[0];
   return { paperNode, nodes, keyRefs };
 }
 

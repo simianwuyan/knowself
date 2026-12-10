@@ -25,6 +25,8 @@ import {
   compareChat,
 } from "./ai.js";
 import { mergePaperAnalysis } from "../shared/merge.ts";
+import { addRefinement, appendResources, mergeGeneratedTree } from "../shared/project-updates.ts";
+import { PAPER_ABSTRACT_LIMIT, PAPER_BODY_LIMIT } from "../shared/paper-excerpts.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "..", "dist");
@@ -37,6 +39,11 @@ const wrap = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 const ok = (res, data) => res.json({ ok: true, data });
+
+function requireLatest(value, message) {
+  if (!value) throw Object.assign(new Error(message), { status: 404 });
+  return value;
+}
 
 // ---------- settings ----------
 
@@ -107,8 +114,10 @@ app.post("/api/projects", wrap(async (req, res) => {
             authors: Array.isArray(paper.authors) ? paper.authors.map(String).slice(0, 10) : [],
             year: paper.year,
             venue: paper.venue,
-            abstract: paper.abstract ? String(paper.abstract).slice(0, 20000) : undefined,
-            extraText: paper.extraText ? String(paper.extraText).slice(0, 20000) : undefined,
+            abstract: typeof paper.abstract === "string" ? paper.abstract.slice(0, PAPER_ABSTRACT_LIMIT) : undefined,
+            extraText: typeof paper.extraText === "string" ? paper.extraText.slice(0, PAPER_BODY_LIMIT) : undefined,
+            doi: typeof paper.doi === "string" ? paper.doi.slice(0, 500) : undefined,
+            arxivId: typeof paper.arxivId === "string" ? paper.arxivId.slice(0, 30) : undefined,
             refs: Array.isArray(paper.refs)
               ? paper.refs
                   .filter((r) => r && typeof r.title === "string")
@@ -136,7 +145,6 @@ app.patch("/api/projects/:id", wrap(async (req, res) => {
   if (!project) return res.status(404).json({ error: "项目不存在" });
   const { title } = req.body || {};
   if (typeof title === "string" && title.trim()) project.title = title.trim().slice(0, 60);
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
@@ -156,20 +164,10 @@ app.post("/api/projects/:id/generate", wrap(async (req, res) => {
     goal: project.goal,
     paper: project.paper,
   });
-  // 重新生成时按名称继承旧的掌握状态
-  const oldMastery = new Map(
-    (project.nodes || []).map((n) => [normalizeName(n.name), n.mastery])
-  );
-  project.nodes = tree.nodes.map((n) => ({
-    ...n,
-    id: newId(),
-    mastery: oldMastery.get(normalizeName(n.name)) || "unknown",
-  }));
-  project.title = tree.title || project.title;
-  project.summary = tree.summary || "";
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, project);
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  mergeGeneratedTree(latest, project, tree);
+  saveProject(latest);
+  ok(res, latest);
 }));
 
 // 新增节点
@@ -190,7 +188,6 @@ app.post("/api/projects/:id/nodes", wrap(async (req, res) => {
     resources: [],
     mastery: "unknown",
   });
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
@@ -211,7 +208,6 @@ app.patch("/api/projects/:id/nodes/:nodeId", wrap(async (req, res) => {
   if (typeof name === "string" && name.trim()) node.name = name.trim().slice(0, 80);
   if (typeof description === "string") node.description = description.trim();
   if (estHours !== undefined) node.estHours = Math.max(0, Math.round(Number(estHours)) || 0);
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
@@ -223,7 +219,6 @@ app.delete("/api/projects/:id/nodes/:nodeId", wrap(async (req, res) => {
   const before = project.nodes.length;
   project.nodes = project.nodes.filter((n) => n.id !== req.params.nodeId);
   if (project.nodes.length === before) return res.status(404).json({ error: "节点不存在" });
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
@@ -239,9 +234,10 @@ app.post("/api/projects/:id/analyze-paper", wrap(async (req, res) => {
     direction: project.direction,
     extraText: typeof extraText === "string" ? extraText : undefined,
   });
-  const outcome = mergePaperAnalysis(project, analysis, meta);
-  saveProject(project);
-  ok(res, { project, addedCount: outcome.addedCount, skipped: outcome.skipped });
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const outcome = mergePaperAnalysis(latest, analysis, meta);
+  saveProject(latest);
+  ok(res, { project: latest, addedCount: outcome.addedCount, skipped: outcome.skipped });
 }));
 
 // AI 生成知识点学习卡（概括 + 自测题），保存到节点
@@ -251,10 +247,11 @@ app.post("/api/projects/:id/nodes/:nodeId/study", wrap(async (req, res) => {
   const node = project.nodes.find((n) => n.id === req.params.nodeId);
   if (!node) return res.status(404).json({ error: "节点不存在" });
   const card = await generateStudyCard(node, project);
-  node.study = card;
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, project);
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const target = requireLatest(latest.nodes.find((n) => n.id === req.params.nodeId), "节点不存在");
+  if (!target.study || target.study.generatedAt <= card.generatedAt) target.study = card;
+  saveProject(latest);
+  ok(res, latest);
 }));
 
 // 智能文献推荐：真实引文网络（前置）+ 关键词检索 → AI「前置/拓展」分类
@@ -278,14 +275,15 @@ app.post("/api/projects/:id/nodes/:nodeId/chat", wrap(async (req, res) => {
   if (!message) return res.status(400).json({ error: "消息不能为空" });
   const history = Array.isArray(node.chat) ? node.chat.slice(-10) : [];
   const reply = await nodeChat(node, project, history, message);
-  node.chat = [
-    ...(node.chat || []),
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const target = requireLatest(latest.nodes.find((n) => n.id === req.params.nodeId), "节点不存在");
+  target.chat = [
+    ...(target.chat || []),
     { role: "user", content: message, ts: Date.now() },
     { role: "assistant", content: reply, ts: Date.now() },
   ].slice(-40);
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, { project, reply });
+  saveProject(latest);
+  ok(res, { project: latest, reply });
 }));
 
 // 与 AI 讨论已保存的对比（对话存于对比记录）
@@ -298,14 +296,15 @@ app.post("/api/projects/:id/comparisons/:cid/chat", wrap(async (req, res) => {
   if (!message) return res.status(400).json({ error: "消息不能为空" });
   const history = Array.isArray(comp.chat) ? comp.chat.slice(-10) : [];
   const reply = await compareChat(comp.nodeNames, comp.text, history, message);
-  comp.chat = [
-    ...(comp.chat || []),
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const target = requireLatest(latest.comparisons?.find((c) => c.id === req.params.cid), "对比记录不存在");
+  target.chat = [
+    ...(target.chat || []),
     { role: "user", content: message, ts: Date.now() },
     { role: "assistant", content: reply, ts: Date.now() },
   ].slice(-40);
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, { project, reply });
+  saveProject(latest);
+  ok(res, { project: latest, reply });
 }));
 
 // 未保存对比的临时讨论（不落库）
@@ -363,7 +362,6 @@ app.post("/api/projects/:id/comparisons", wrap(async (req, res) => {
       : undefined,
     createdAt: Date.now(),
   });
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
@@ -373,32 +371,23 @@ app.delete("/api/projects/:id/comparisons/:cid", wrap(async (req, res) => {
   const project = getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "项目不存在" });
   project.comparisons = (project.comparisons || []).filter((c) => c.id !== req.params.cid);
-  project.updatedAt = Date.now();
   saveProject(project);
   ok(res, project);
 }));
 
-// AI 细化节点：用子知识点替换原节点
+// AI 细化节点：原节点保留，子节点排在原节点之前
 app.post("/api/projects/:id/nodes/:nodeId/expand", wrap(async (req, res) => {
   const project = getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "项目不存在" });
-  const idx = project.nodes.findIndex((n) => n.id === req.params.nodeId);
-  if (idx === -1) return res.status(404).json({ error: "节点不存在" });
-  const node = project.nodes[idx];
+  const node = project.nodes.find((n) => n.id === req.params.nodeId);
+  if (!node) return res.status(404).json({ error: "节点不存在" });
+  if (node.expanded) return ok(res, project);
   const { children } = await expandNode(node, project);
-  const newNodes = children.map((c) => ({
-    ...c,
-    // 子节点继承原节点的上游前置 + 子节点间依赖
-    prereqs: Array.from(new Set([...(node.prereqs || []), ...c.prereqs])).filter(
-      (p) => p !== node.name
-    ),
-    id: newId(),
-    mastery: "unknown",
-  }));
-  project.nodes.splice(idx, 1, ...newNodes);
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, project);
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const target = requireLatest(latest.nodes.find((n) => n.id === req.params.nodeId), "节点不存在");
+  addRefinement(latest, target, children);
+  saveProject(latest);
+  ok(res, latest);
 }));
 
 // AI 推荐更多资料：追加到节点
@@ -408,12 +397,11 @@ app.post("/api/projects/:id/nodes/:nodeId/resources", wrap(async (req, res) => {
   const node = project.nodes.find((n) => n.id === req.params.nodeId);
   if (!node) return res.status(404).json({ error: "节点不存在" });
   const { resources } = await recommendResources(node, project);
-  const existing = new Set((node.resources || []).map((r) => normalizeName(r.title)));
-  const added = resources.filter((r) => !existing.has(normalizeName(r.title)));
-  node.resources = [...(node.resources || []), ...added];
-  project.updatedAt = Date.now();
-  saveProject(project);
-  ok(res, project);
+  const latest = requireLatest(getProject(req.params.id), "项目不存在");
+  const target = requireLatest(latest.nodes.find((n) => n.id === req.params.nodeId), "节点不存在");
+  appendResources(target, resources);
+  saveProject(latest);
+  ok(res, latest);
 }));
 
 // 手动追加一条资料（如收藏的文献）
@@ -424,27 +412,16 @@ app.post("/api/projects/:id/nodes/:nodeId/resources/add", wrap(async (req, res) 
   if (!node) return res.status(404).json({ error: "节点不存在" });
   const { title, type = "paper", note = "", url, pdfUrl } = req.body || {};
   if (!title || !title.trim()) return res.status(400).json({ error: "资料标题为空" });
-  const existing = new Set((node.resources || []).map((r) => normalizeName(r.title)));
-  if (!existing.has(normalizeName(title))) {
-    node.resources = [
-      ...(node.resources || []),
-      {
-        title: title.trim(),
-        type: ["book", "course", "paper", "tutorial"].includes(type) ? type : "paper",
-        note: String(note || "").trim(),
-        url: typeof url === "string" && url.trim() ? url.trim() : undefined,
-        pdfUrl: typeof pdfUrl === "string" && pdfUrl.trim() ? pdfUrl.trim() : undefined,
-      },
-    ];
-  }
-  project.updatedAt = Date.now();
+  appendResources(node, [{
+    title: title.trim(),
+    type: ["book", "course", "paper", "tutorial"].includes(type) ? type : "paper",
+    note: String(note || "").trim(),
+    url: typeof url === "string" && url.trim() ? url.trim() : undefined,
+    pdfUrl: typeof pdfUrl === "string" && pdfUrl.trim() ? pdfUrl.trim() : undefined,
+  }]);
   saveProject(project);
   ok(res, project);
 }));
-
-function normalizeName(s) {
-  return String(s || "").toLowerCase().replace(/\s+/g, "");
-}
 
 // ---------- 静态托管 & SPA 回退 ----------
 
@@ -461,6 +438,7 @@ app.get(/^\/(?!api(\/|$)).*/, (req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  if (err.status === 404) return res.status(404).json({ error: err.message });
   console.error("[API Error]", err.message);
   res.status(500).json({ error: err.message || "服务器内部错误" });
 });
