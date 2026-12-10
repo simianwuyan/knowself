@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { KnowledgeNode } from "../types";
-import { computeLevels } from "../route";
+import { EXPANDED_NODE_HEIGHT, NODE_HEIGHT, layoutKnowledgeGraph } from "../graph-layout";
 
 const KIND_ICON: Record<string, string> = {
   concept: "🧩",
@@ -14,14 +14,11 @@ const KIND_ICON: Record<string, string> = {
 const NAME_FONT = 12;
 const MIN_W = 130;
 const MAX_W = 340;
-const ROW_H = 150;
-const LEVEL_GAP = 26;
-const NODE_H = 60; // 常规节点高度
-const NODE_H_EXP = 86; // 展开（选中）节点高度
-
-function trunc(s: string, n: number): string {
-  return s.length > n ? s.slice(0, n - 1) + "…" : s;
-}
+const EDGE_COLORS = {
+  default: "#64748b",
+  prerequisite: "#1d4ed8",
+  dependent: "#7e22ce",
+};
 
 const MASTERY_STYLE: Record<string, { fill: string; stroke: string; label: string; glyph: string }> = {
   mastered: { fill: "#d1fae5", stroke: "#10b981", label: "已掌握", glyph: "✓" },
@@ -47,52 +44,34 @@ function textWidth(text: string, fontSize: number): number {
   return w;
 }
 
-function hoursText(h: number): string {
-  return Number.isInteger(h) ? `${h}h` : `${h}h`;
-}
-
-function nodeHeight(expanded: boolean): number {
-  return expanded ? NODE_H_EXP : NODE_H;
-}
-
 function nodeLine2(node: KnowledgeNode): string {
-  const parts = [`⏱${hoursText(node.estHours)}`];
+  const parts = [`⏱${node.estHours}h`];
   if (node.importance === "core") parts.push("核心");
   const glyph = MASTERY_STYLE[node.mastery]?.glyph;
   if (glyph) parts.push(glyph);
   return parts.join(" · ");
 }
 
-/** 节点宽度：恰好容纳完整名称（不出现省略号），超长时封顶（展开态换行显示） */
-function nodeWidth(node: KnowledgeNode, expanded: boolean): number {
-  const base = 9 + 18 + textWidth(node.name, NAME_FONT) + 16;
-  if (!expanded) return Math.min(MAX_W, Math.max(MIN_W, base));
-  return Math.min(MAX_W, Math.max(MIN_W, base + 30));
+function nodeWidth(node: KnowledgeNode): number {
+  return Math.min(MAX_W, Math.max(MIN_W, textWidth(node.name, NAME_FONT) + 42));
 }
 
-/** 带圆角的多段折线路径（正交走线：竖→横→竖，横段走在层间空隙，避免穿节点） */
-function roundedPath(points: { x: number; y: number }[], r = 9): string {
-  if (points.length < 2) return "";
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 1; i < points.length - 1; i++) {
-    const prev = points[i - 1];
-    const corner = points[i];
-    const next = points[i + 1];
-    const lenIn = Math.hypot(corner.x - prev.x, corner.y - prev.y);
-    const lenOut = Math.hypot(next.x - corner.x, next.y - corner.y);
-    const rr = Math.min(r, lenIn / 2, lenOut / 2);
-    const inDir = { x: (corner.x - prev.x) / (lenIn || 1), y: (corner.y - prev.y) / (lenIn || 1) };
-    const outDir = { x: (next.x - corner.x) / (lenOut || 1), y: (next.y - corner.y) / (lenOut || 1) };
-    d += ` L ${corner.x - inDir.x * rr} ${corner.y - inDir.y * rr}`;
-    d += ` Q ${corner.x} ${corner.y}, ${corner.x + outDir.x * rr} ${corner.y + outDir.y * rr}`;
+function fitText(text: string, width: number, size: number) {
+  let line = "";
+  for (const character of text) {
+    if (textWidth(line + character, size) > width) break;
+    line += character;
   }
-  const last = points[points.length - 1];
-  d += ` L ${last.x} ${last.y}`;
-  return d;
+  return line;
 }
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
+
+function initialViewport(width: number, canvasWidth: number) {
+  const scale = Math.min(1, Math.max(MIN_SCALE, (width - 20) / canvasWidth));
+  return { scale, offset: { x: Math.max(10, (width - canvasWidth * scale) / 2), y: 10 } };
+}
 
 export default function KnowledgeGraph({
   nodes,
@@ -110,6 +89,7 @@ export default function KnowledgeGraph({
   offsetRef.current = offset;
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const markerId = useId().replace(/:/g, "");
 
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{
@@ -121,131 +101,17 @@ export default function KnowledgeGraph({
   const pan = useRef<{ x: number; y: number; ox: number; oy: number; moved: boolean } | null>(null);
   const suppressTap = useRef(false);
 
-  const { positioned, edges, canvasW, canvasH } = useMemo(() => {
-    const level = computeLevels(nodes);
-    const byLevel = new Map<number, KnowledgeNode[]>();
-    for (const n of nodes) {
-      const lv = level.get(n.id) ?? 0;
-      if (!byLevel.has(lv)) byLevel.set(lv, []);
-      byLevel.get(lv)!.push(n);
-    }
-    const maxLevel = Math.max(0, ...Array.from(byLevel.keys()));
-    const idByName = new Map(nodes.map((n) => [n.name.toLowerCase().replace(/\s+/g, ""), n.id]));
-
-    // 层内排序（重心法）：按上游父节点的 x 均值排布，减少连线交叉
-    const widthOf = new Map(nodes.map((n) => [n.id, nodeWidth(n, false)]));
-    const order: Map<number, KnowledgeNode[]> = new Map();
-    for (let lv = 0; lv <= maxLevel; lv++) order.set(lv, [...(byLevel.get(lv) || [])]);
-    const posTmp = new Map<string, number>(); // node.id → x（布局过程中暂存）
-    for (let lv = 0; lv <= maxLevel; lv++) {
-      const group = order.get(lv)!;
-      const parentAvg = new Map<string, number>();
-      for (const n of group) {
-        const parents = (n.prereqs || [])
-          .map((p) => idByName.get(p.toLowerCase().replace(/\s+/g, "")))
-          .filter(Boolean) as string[];
-        const xs = parents.map((pid) => posTmp.get(pid)).filter((x): x is number => x !== undefined);
-        parentAvg.set(n.id, xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : -1);
-      }
-      group.sort((a, b) => {
-        const ax = parentAvg.get(a.id) ?? -1;
-        const bx = parentAvg.get(b.id) ?? -1;
-        return ax === -1 && bx === -1 ? a.name.localeCompare(b.name) : ax - bx;
-      });
-      // 依次排布并记录 x
-      let cursor = 0;
-      for (const n of group) {
-        const w = widthOf.get(n.id)!;
-        posTmp.set(n.id, cursor + w / 2);
-        cursor += w + LEVEL_GAP;
-      }
-    }
-
-    // 画布宽度：各层总宽的最大值
-    let cw = 420;
-    for (let lv = 0; lv <= maxLevel; lv++) {
-      const group = order.get(lv)!;
-      const total = group.reduce((s, n) => s + widthOf.get(n.id)! + LEVEL_GAP, 0);
-      cw = Math.max(cw, total + 20);
-    }
-    const ch = (maxLevel + 1) * ROW_H + 30;
-
-    const positioned = nodes.map((n) => {
-      const lv = level.get(n.id) ?? 0;
-      const group = order.get(lv)!;
-      const idx = group.indexOf(n);
-      let cursor = 0;
-      for (let i = 0; i < idx; i++) cursor += widthOf.get(group[i].id)! + LEVEL_GAP;
-      const w = widthOf.get(n.id)!;
-      return { node: n, level: lv, x: cursor + w / 2 - w / 2, y: lv * ROW_H + 30, w };
-    });
-    // x 需要“左对齐累积”，positioned 里直接用 cursor（起点），下面统一改为存左上角
-    for (const p of positioned) {
-      const group = order.get(p.level)!;
-      const idx = group.indexOf(p.node);
-      let cursor = 0;
-      for (let i = 0; i < idx; i++) cursor += widthOf.get(group[i].id)! + LEVEL_GAP;
-      p.x = cursor;
-    }
-
-    const posById = new Map(positioned.map((p) => [p.node.id, p]));
-    const inLevelIndex = new Map<string, number>();
-    for (const group of order.values()) group.forEach((n, i) => inLevelIndex.set(n.id, i));
-
-    // 正交走线 + 分道：
-    // - 同一目标节点的多条线按源位置排序后提前汇聚到该节点中轴主干（不同高度合并，主干不重合其他线）
-    // - 不同目标节点的水平通道按其在层内的序号错开高度，互不重合
-    const byTarget = new Map<string, { sx: number; sy: number }[]>();
-    for (const n of nodes) {
-      for (const p of n.prereqs || []) {
-        const pid = idByName.get(p.toLowerCase().replace(/\s+/g, ""));
-        const src = pid ? posById.get(pid) : undefined;
-        if (!src) continue;
-        const list = byTarget.get(n.id) || [];
-        list.push({ sx: src.x + widthOf.get(src.node.id)! / 2, sy: src.y + NODE_H });
-        byTarget.set(n.id, list);
-      }
-    }
-    const edges: { d: string }[] = [];
-    for (const [tid, list] of byTarget) {
-      const target = posById.get(tid)!;
-      const tw = widthOf.get(tid)!;
-      const tx = target.x + tw / 2;
-      const ty = target.y - 6;
-      const levelIdx = inLevelIndex.get(tid) || 0;
-      const sorted = list.slice().sort((a, b) => a.sx - b.sx);
-      sorted.forEach((s, k) => {
-        // 通道高度：目标行上方空隙内（90px）；不同目标按层内序号错开，同目标的不同来源再分层
-        const laneY = target.y - 18 - ((levelIdx % 4) * 8 + k * 9);
-        if (Math.abs(s.sx - tx) < 4) {
-          edges.push({ d: `M ${s.sx} ${s.sy} L ${tx} ${ty}` });
-          return;
-        }
-        edges.push({
-          d: roundedPath(
-            [
-              { x: s.sx, y: s.sy },
-              { x: s.sx, y: laneY },
-              { x: tx, y: laneY },
-              { x: tx, y: ty },
-            ],
-            9
-          ),
-        });
-      });
-    }
-    return { positioned, edges, canvasW: cw, canvasH: ch };
-  }, [nodes]);
+  const { positioned, edges, canvasW, canvasH } = useMemo(
+    () => layoutKnowledgeGraph(nodes, nodeWidth),
+    [nodes]
+  );
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const w = el.clientWidth - 20;
-    const s = Math.min(1, Math.max(MIN_SCALE, w / canvasW));
-    setScale(s);
-    scaleRef.current = s;
-    setOffset({ x: 10, y: 10 });
-    offsetRef.current = { x: 10, y: 10 };
+    const view = initialViewport(el.clientWidth, canvasW);
+    setScale(view.scale);
+    setOffset(view.offset);
   }, [canvasW]);
 
   function midOf(): { x: number; y: number } {
@@ -261,7 +127,7 @@ export default function KnowledgeGraph({
 
   function onPointerDown(e: ReactPointerEvent) {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    (e.target as Element).setPointerCapture?.(e.pointerId);
     if (pointers.current.size === 2) {
       pan.current = { x: 0, y: 0, ox: 0, oy: 0, moved: true };
       pinch.current = {
@@ -316,161 +182,203 @@ export default function KnowledgeGraph({
   }
 
   function handleNodeTap(node: KnowledgeNode) {
-    if (suppressTap.current) return;
+    if (suppressTap.current || pan.current?.moved) return;
     // 点击节点：展开/收起完整信息；展开后可点「详情」进入学习面板
     setSelectedId((cur) => (cur === node.id ? null : node.id));
   }
 
+  const renderedEdges = edges.map((edge) => {
+    const kind: keyof typeof EDGE_COLORS = edge.targetId === selectedId ? "prerequisite"
+      : edge.sourceId === selectedId ? "dependent" : "default";
+    return { ...edge, kind };
+  }).sort((a, b) => Number(a.kind !== "default") - Number(b.kind !== "default"));
+
   return (
-    <div className="relative">
-      <div
-        ref={containerRef}
-        className="h-[62vh] touch-none overflow-hidden rounded-2xl bg-slate-100/70"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <div style={{ width: canvasW * scale, height: canvasH * scale, position: "relative" }}>
-          <svg
-            width={canvasW}
-            height={canvasH}
-            style={{
-              transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-              transformOrigin: "0 0",
-            }}
-          >
-            <defs>
-              <marker
-                id="arrow"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="6.5"
-                markerHeight="6.5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
-              </marker>
-            </defs>
-            {edges.map((e, i) => (
-              <path key={i} d={e.d} stroke="#94a3b8" strokeWidth="1.8" fill="none" markerEnd="url(#arrow)" />
-            ))}
-            {/* 未选中节点先渲染；选中（展开）节点最后渲染置顶 */}
-            {positioned
-              .slice()
-              .sort((a, b) => (a.node.id === selectedId ? 1 : 0) - (b.node.id === selectedId ? 1 : 0))
-              .map((p) => {
-                const node = p.node;
-                const expanded = node.id === selectedId;
-                const w = expanded ? nodeWidth(node, true) : nodeWidth(node, false);
-                const h = nodeHeight(expanded);
-                const st = MASTERY_STYLE[node.mastery] || MASTERY_STYLE.unknown;
-                const stroke = strokeFor(node);
-                const isFormula = node.kind === "formula";
-                // 名称换行（展开态且超长时两行显示完整名称）
-                const nameFits = textWidth(node.name, NAME_FONT) <= w - 46;
-                const nameLines = expanded && !nameFits ? [trunc(node.name, 14), node.name.slice(14)] : [node.name];
-                return (
-                  <g key={node.id} transform={`translate(${p.x}, ${p.y})`} style={{ cursor: "pointer" }}>
-                    <rect
-                      width={w}
-                      height={h}
-                      rx="12"
-                      fill={st.fill}
-                      stroke={stroke}
-                      strokeWidth={isFormula ? 2.6 : node.importance === "core" ? 2.2 : 1.2}
-                      onClick={() => handleNodeTap(node)}
-                    />
-                    {isFormula && <circle cx={w - 10} cy={10} r="8" fill="#7c3aed" pointerEvents="none" />}
-                    {isFormula && (
-                      <text x={w - 10} y={13.5} fontSize="10" fill="#ffffff" textAnchor="middle" fontWeight="bold" pointerEvents="none">
-                        ∑
-                      </text>
-                    )}
-                    {nameLines.map((line, li) => (
-                      <text
-                        key={li}
-                        x="9"
-                        y={20 + li * 14}
-                        fontSize={NAME_FONT}
-                        fill="#0f172a"
-                        fontWeight="700"
-                        pointerEvents="none"
-                      >
-                        {KIND_ICON[node.kind || "concept"]}
-                        {line}
-                      </text>
-                    ))}
-                    {!expanded && (
-                      <text x="9" y="53" fontSize="10.5" fill="#475569" pointerEvents="none">
-                        {nodeLine2(node)}
-                      </text>
-                    )}
-                    {expanded && (
-                      <>
-                        <text x="9" y={20 + nameLines.length * 14 + 8} fontSize="10.5" fill="#475569" pointerEvents="none">
+    <div>
+      <div className="relative">
+        <div
+          ref={containerRef}
+          className="h-[62vh] touch-none overflow-hidden rounded-2xl bg-slate-100/70"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <div style={{ width: canvasW * scale, height: canvasH * scale, position: "relative" }}>
+            <svg
+              width={canvasW}
+              height={canvasH}
+              style={{
+                transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+                transformOrigin: "0 0",
+              }}
+            >
+              <defs>
+                {Object.entries(EDGE_COLORS).map(([kind, color]) => (
+                  <marker
+                    key={kind}
+                    id={`${markerId}-${kind}`}
+                    viewBox="0 0 10 10"
+                    refX="10"
+                    refY="5"
+                    markerWidth="5"
+                    markerHeight="5"
+                    orient="auto"
+                  >
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill={color} />
+                  </marker>
+                ))}
+              </defs>
+              {renderedEdges.map((edge) => (
+                <path
+                  key={JSON.stringify([edge.sourceId, edge.targetId])}
+                  d={edge.path(selectedId)}
+                  stroke={EDGE_COLORS[edge.kind]}
+                  strokeWidth={edge.kind === "default" ? 1.8 : 2.6}
+                  strokeDasharray={edge.backwards ? "5 4" : undefined}
+                  opacity={selectedId && edge.kind === "default" ? 0.2 : 1}
+                  fill="none"
+                  markerEnd={`url(#${markerId}-${edge.kind})`}
+                  pointerEvents="none"
+                />
+              ))}
+              {/* 未选中节点先渲染；选中（展开）节点最后渲染置顶 */}
+              {positioned
+                .slice()
+                .sort((a, b) => (a.node.id === selectedId ? 1 : 0) - (b.node.id === selectedId ? 1 : 0))
+                .map((p) => {
+                  const node = p.node;
+                  const expanded = node.id === selectedId;
+                  const w = p.w;
+                  const h = expanded ? EXPANDED_NODE_HEIGHT : NODE_HEIGHT;
+                  const st = MASTERY_STYLE[node.mastery] || MASTERY_STYLE.unknown;
+                  const stroke = strokeFor(node);
+                  const isFormula = node.kind === "formula";
+                  const firstLine = fitText(node.name, w - 42, NAME_FONT);
+                  const rest = node.name.slice(firstLine.length).trimStart();
+                  const secondLine = fitText(rest, w - 28, NAME_FONT);
+                  const nameLines = expanded && rest
+                    ? [firstLine, secondLine === rest ? secondLine : `${secondLine}…`]
+                    : [rest ? `${firstLine}…` : firstLine];
+                  const description = fitText(node.description || "", w - 28, 10);
+                  return (
+                    <g key={node.id} transform={`translate(${p.x}, ${p.y})`} style={{ cursor: "pointer" }}>
+                      <title>{node.name}</title>
+                      <rect
+                        width={w}
+                        height={h}
+                        rx="12"
+                        fill={st.fill}
+                        stroke={stroke}
+                        strokeWidth={isFormula ? 2.6 : node.importance === "core" ? 2.2 : 1.2}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={node.name}
+                        aria-expanded={expanded}
+                        className="outline-none focus-visible:outline-2 focus-visible:outline-blue-600"
+                        onClick={() => handleNodeTap(node)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            handleNodeTap(node);
+                          }
+                        }}
+                      />
+                      {isFormula && <circle cx={w - 10} cy={10} r="8" fill="#7c3aed" pointerEvents="none" />}
+                      {isFormula && (
+                        <text x={w - 10} y={13.5} fontSize="10" fill="#ffffff" textAnchor="middle" fontWeight="bold" pointerEvents="none">
+                          ∑
+                        </text>
+                      )}
+                      {nameLines.map((line, li) => (
+                        <text
+                          key={li}
+                          x="9"
+                          y={20 + li * 14}
+                          fontSize={NAME_FONT}
+                          fill="#0f172a"
+                          fontWeight="700"
+                          pointerEvents="none"
+                        >
+                          {li === 0 && KIND_ICON[node.kind || "concept"]}
+                          {line}
+                        </text>
+                      ))}
+                      {!expanded && (
+                        <text x="9" y="53" fontSize="10.5" fill="#475569" pointerEvents="none">
                           {nodeLine2(node)}
                         </text>
-                        {node.description && (
-                          <text x="9" y={20 + nameLines.length * 14 + 24} fontSize="10" fill="#64748b" pointerEvents="none">
-                            {trunc(node.description, Math.floor(w / 7.5))}
+                      )}
+                      {expanded && (
+                        <>
+                          <text x="9" y={20 + nameLines.length * 14 + 8} fontSize="10.5" fill="#475569" pointerEvents="none">
+                            {nodeLine2(node)}
                           </text>
-                        )}
-                        <text
-                          x="9"
-                          y={h - 8}
-                          fontSize="10.5"
-                          fill="#4f46e5"
-                          fontWeight="600"
-                          style={{ textDecoration: "underline" }}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onOpen(node);
-                          }}
-                        >
-                          详情 →
-                        </text>
-                      </>
-                    )}
-                  </g>
-                );
-              })}
-          </svg>
+                          {node.description && (
+                            <text x="9" y={20 + nameLines.length * 14 + 24} fontSize="10" fill="#64748b" pointerEvents="none">
+                              {description === node.description ? description : `${description}…`}
+                            </text>
+                          )}
+                          <text
+                            x="9"
+                            y={h - 8}
+                            fontSize="10.5"
+                            fill="#4f46e5"
+                            fontWeight="600"
+                            style={{ textDecoration: "underline" }}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`查看${node.name}详情`}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              if (!suppressTap.current && !pan.current?.moved) onOpen(node);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                onOpen(node);
+                              }
+                            }}
+                          >
+                            详情 →
+                          </text>
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
+            </svg>
+          </div>
         </div>
-      </div>
 
-      {/* 缩放按钮 */}
-      <div className="absolute bottom-3 right-3 flex flex-col gap-1.5">
-        <button
-          aria-label="放大"
-          onClick={() => setScale((s) => Math.min(MAX_SCALE, s + 0.2))}
-          className="h-9 w-9 rounded-full bg-white text-lg font-bold text-slate-600 shadow-md active:bg-slate-100"
-        >
-          +
-        </button>
-        <button
-          aria-label="缩小"
-          onClick={() => setScale((s) => Math.max(MIN_SCALE, s - 0.2))}
-          className="h-9 w-9 rounded-full bg-white text-lg font-bold text-slate-600 shadow-md active:bg-slate-100"
-        >
-          −
-        </button>
-        <button
-          aria-label="复位视图"
-          onClick={() => {
-            const el = containerRef.current;
-            const w = el ? el.clientWidth - 20 : 370;
-            const s = Math.min(1, Math.max(MIN_SCALE, w / canvasW));
-            setScale(s);
-            scaleRef.current = s;
-            setOffset({ x: 10, y: 10 });
-            offsetRef.current = { x: 10, y: 10 };
-          }}
-          className="h-9 w-9 rounded-full bg-white text-[10px] font-bold text-slate-600 shadow-md active:bg-slate-100"
-        >
-          复位
-        </button>
+        {/* 缩放按钮 */}
+        <div className="absolute bottom-3 right-3 flex flex-col gap-1.5">
+          <button
+            aria-label="放大"
+            onClick={() => setScale((s) => Math.min(MAX_SCALE, s + 0.2))}
+            className="h-9 w-9 rounded-full bg-white text-lg font-bold text-slate-600 shadow-md active:bg-slate-100"
+          >
+            +
+          </button>
+          <button
+            aria-label="缩小"
+            onClick={() => setScale((s) => Math.max(MIN_SCALE, s - 0.2))}
+            className="h-9 w-9 rounded-full bg-white text-lg font-bold text-slate-600 shadow-md active:bg-slate-100"
+          >
+            −
+          </button>
+          <button
+            aria-label="复位视图"
+            onClick={() => {
+              const view = initialViewport(containerRef.current?.clientWidth ?? 390, canvasW);
+              setScale(view.scale);
+              setOffset(view.offset);
+            }}
+            className="h-9 w-9 rounded-full bg-white text-[10px] font-bold text-slate-600 shadow-md active:bg-slate-100"
+          >
+            复位
+          </button>
+        </div>
       </div>
 
       {/* 图例 */}
@@ -492,7 +400,13 @@ export default function KnowledgeGraph({
           <span className="inline-block h-2.5 w-2.5 rounded-[3px]" style={{ border: "2px solid #2563eb" }} />
           论文/引文
         </span>
-        <span className="ml-auto">点节点展开全文 · 拖动平移 · 双指缩放</span>
+        {selectedId && (
+          <>
+            <span className="font-medium text-blue-700">前置连线</span>
+            <span className="font-medium text-purple-700">后续连线</span>
+          </>
+        )}
+        <span className="ml-auto">点节点查看依赖 · 拖动平移 · 双指缩放</span>
       </div>
     </div>
   );
