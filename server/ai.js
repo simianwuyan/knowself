@@ -11,6 +11,7 @@ import {
   generateStudyCardAI,
   nodeChatAI,
   compareChatAI,
+  reviewKnowledgeAI,
 } from "../shared/ai-client.ts";
 import { smartLiterature as smartLiteratureAI } from "../shared/lit-recommend.ts";
 
@@ -39,6 +40,11 @@ export function generateTree(params) {
 export function expandNode(node, project) {
   const { settings, useMock } = current();
   return expandNodeAI(settings, useMock, node, project);
+}
+
+export function reviewKnowledge(project, input) {
+  const { settings, useMock } = current();
+  return reviewKnowledgeAI(settings, useMock, project, input);
 }
 
 export function recommendResources(node, project) {

@@ -10,6 +10,7 @@ import type {
   SettingsView,
 } from "../types";
 import type { LiteratureGroup } from "../../shared/lit-recommend";
+import type { KnowledgeCommit, KnowledgeReview, KnowledgeReviewRequest, KnowledgeSelection } from "../../shared/types";
 
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -57,6 +58,20 @@ export function testConnection(patch: { baseUrl?: string; apiKey?: string; model
 export const fetchProjects = () => request<ProjectSummary[]>("/api/projects");
 
 export const fetchProject = (id: string) => request<Project>(`/api/projects/${id}`);
+
+export function reviewKnowledge(id: string, input: KnowledgeReviewRequest) {
+  return request<KnowledgeReview>(`/api/projects/${id}/knowledge/review`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function saveKnowledge(id: string, input: KnowledgeSelection) {
+  return request<KnowledgeCommit>(`/api/projects/${id}/knowledge`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
 
 export function createProject(input: {
   direction: string;

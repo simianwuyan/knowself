@@ -27,6 +27,7 @@ import { useToast } from "../toast";
 import NodeCard from "./NodeCard";
 import NodeSheet from "./NodeSheet";
 import KnowledgeGraph from "./KnowledgeGraph";
+import KnowledgeWorkspace from "./KnowledgeWorkspace";
 import LiteraturePanel from "./LiteraturePanel";
 import PaperImportDialog from "./PaperImportDialog";
 import ComparisonSheet from "./ComparisonSheet";
@@ -75,11 +76,11 @@ function exportMarkdown(project: Project) {
   URL.revokeObjectURL(url);
 }
 
-export default function ProjectDetail({ id }: { id: string }) {
+export default function ProjectDetail({ id, startWithKnowledge }: { id: string; startWithKnowledge?: boolean }) {
   const toast = useToast();
   const [project, setProject] = useState<Project | null>(null);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"route" | "graph" | "all">("route");
+  const [tab, setTab] = useState<"route" | "graph" | "all" | "knowledge">(startWithKnowledge ? "knowledge" : "route");
   const [sheetNodeId, setSheetNodeId] = useState<string | null>(null);
   const [litNodeId, setLitNodeId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -456,79 +457,165 @@ export default function ProjectDetail({ id }: { id: string }) {
         </div>
       )}
 
-      {/* 空状态 */}
-      {project.nodes.length === 0 && (
-        <div className="mt-10 px-8 text-center">
-          <div className="text-4xl">✨</div>
-          <p className="mt-3 text-sm text-slate-500">知识清单尚未生成</p>
-          <button
-            onClick={regenerate}
-            className="mt-4 rounded-full bg-indigo-600 px-6 py-2.5 text-sm font-medium text-white active:bg-indigo-700"
-          >
-            立即生成
-          </button>
-        </div>
-      )}
-
       {/* Tab 切换 */}
-      {project.nodes.length > 0 && (
-        <>
-          <div className="sticky top-[104px] z-10 mt-4 bg-slate-50/95 px-4 py-2 backdrop-blur">
-            <div className="flex rounded-xl bg-slate-200/60 p-1">
-              {(
-                [
-                  ["route", `路线`],
-                  ["graph", "图谱"],
-                  ["all", `全部（${project.nodes.length}）`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => setTab(key)}
-                  className={`flex-1 rounded-lg py-2 text-xs font-medium transition-colors ${
-                    tab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="sticky top-[104px] z-10 mt-4 bg-slate-50/95 px-4 py-2 backdrop-blur">
+        <div className="flex rounded-xl bg-slate-200/60 p-1">
+          {(
+            [
+              ["route", `路线`],
+              ["graph", "图谱"],
+              ["all", `全部（${project.nodes.length}）`],
+              ["knowledge", "我的知识"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              aria-pressed={tab === key}
+              className={`flex-1 rounded-lg py-2 text-xs font-medium transition-colors ${
+                tab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
 
-          <main className="flex-1 space-y-6 px-4 pb-24 pt-2">
-            {tab === "route" && (
-              <>
-                {route.warnings.map((w, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-700"
-                  >
-                    ⚠️ {w}
+      <main className="flex-1 space-y-6 px-4 pb-24 pt-2">
+        {project.nodes.length === 0 && tab === "route" && (
+          <div className="mt-10 px-8 text-center">
+            <div className="text-4xl">✨</div>
+            <p className="mt-3 text-sm text-slate-500">知识清单尚未生成</p>
+            <button
+              onClick={regenerate}
+              className="mt-4 rounded-full bg-indigo-600 px-6 py-2.5 text-sm font-medium text-white active:bg-indigo-700"
+            >
+              立即生成
+            </button>
+          </div>
+        )}
+
+        {tab === "route" && project.nodes.length > 0 && (
+          <>
+            {route.warnings.map((w, i) => (
+              <div
+                key={i}
+                className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-700"
+              >
+                ⚠️ {w}
+              </div>
+            ))}
+            {route.stages.length === 0 ? (
+              <div className="mt-12 rounded-2xl bg-white p-8 text-center shadow-sm">
+                <div className="text-4xl">🎉</div>
+                <p className="mt-3 text-sm font-medium">全部知识点都已掌握！</p>
+                <p className="mt-1 text-xs text-slate-400">
+                  可以在「AI 重新生成」中规划更进阶的内容
+                </p>
+              </div>
+            ) : (
+              route.stages.map((stage) => (
+                <section key={stage.index}>
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+                      {stage.index}
+                    </span>
+                    <h3 className="text-sm font-bold">阶段 {stage.index}</h3>
+                    <span className="text-xs text-slate-400">
+                      {stage.nodes.length} 项 · 约{" "}
+                      {stage.nodes.reduce((s, n) => s + n.estHours, 0)}h
+                    </span>
                   </div>
-                ))}
-                {route.stages.length === 0 ? (
-                  <div className="mt-12 rounded-2xl bg-white p-8 text-center shadow-sm">
-                    <div className="text-4xl">🎉</div>
-                    <p className="mt-3 text-sm font-medium">全部知识点都已掌握！</p>
-                    <p className="mt-1 text-xs text-slate-400">
-                      可以在「AI 重新生成」中规划更进阶的内容
-                    </p>
+                  <div className="space-y-2.5">
+                    {stage.nodes.map((n) => (
+                      <NodeCard
+                        key={n.id}
+                        node={n}
+                        busy={busy}
+                        onOpen={() => setSheetNodeId(n.id)}
+                        onMasteryChange={(m: Mastery) =>
+                          run(() => setNodeMastery(id, n.id, m))
+                        }
+                      />
+                    ))}
                   </div>
-                ) : (
-                  route.stages.map((stage) => (
-                    <section key={stage.index}>
-                      <div className="mb-2 flex items-center gap-2">
-                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
-                          {stage.index}
-                        </span>
-                        <h3 className="text-sm font-bold">阶段 {stage.index}</h3>
-                        <span className="text-xs text-slate-400">
-                          {stage.nodes.length} 项 · 约{" "}
-                          {stage.nodes.reduce((s, n) => s + n.estHours, 0)}h
-                        </span>
-                      </div>
-                      <div className="space-y-2.5">
-                        {stage.nodes.map((n) => (
+                </section>
+              ))
+            )}
+          </>
+        )}
+
+        {tab === "graph" && (project.nodes.length ? (
+          <KnowledgeGraph
+            nodes={project.nodes}
+            onOpen={(n) => setSheetNodeId(n.id)}
+          />
+        ) : <p className="py-10 text-center text-sm text-slate-500">添加知识点后即可查看图谱。</p>)}
+
+        {tab === "all" && (
+          <>
+            <button
+              onClick={() => {
+                setCompareMode((v) => !v);
+                setSelectedIds([]);
+              }}
+              className={`w-full rounded-xl border py-2.5 text-xs font-medium ${
+                compareMode
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-300 bg-white text-slate-600"
+              }`}
+            >
+              {compareMode ? "✓ 对比选择中（勾选 2~4 个知识点）· 点击退出" : "⚖️ 选择知识点进行异同对比"}
+            </button>
+            {(["core", "recommended", "extension"] as const).map((imp) => {
+              const group = project.nodes.filter((n) => n.importance === imp);
+              if (!group.length) return null;
+              return (
+                <section key={imp}>
+                  <div className="mb-2 flex items-center gap-2">
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${IMPORTANCE_CLS[imp]}`}
+                    >
+                      {importanceLabel(imp)}
+                    </span>
+                    <span className="text-xs text-slate-400">{group.length} 项</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {compareMode
+                      ? group.map((n) => {
+                          const checked = selectedIds.includes(n.id);
+                          return (
+                            <button
+                              key={n.id}
+                              onClick={() =>
+                                setSelectedIds((ids) =>
+                                  checked
+                                    ? ids.filter((x) => x !== n.id)
+                                    : ids.length >= 4
+                                      ? ids
+                                      : [...ids, n.id]
+                                )
+                              }
+                              className={`flex w-full items-center gap-3 rounded-2xl p-3.5 text-left shadow-sm ${
+                                checked ? "bg-indigo-50 ring-1 ring-indigo-400" : "bg-white"
+                              }`}
+                            >
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-bold ${
+                                  checked
+                                    ? "border-indigo-600 bg-indigo-600 text-white"
+                                    : "border-slate-300 bg-white text-transparent"
+                                }`}
+                              >
+                                ✓
+                              </span>
+                              <span className="min-w-0 flex-1 truncate text-sm font-medium">{n.name}</span>
+                              <span className="shrink-0 text-xs text-slate-400">{n.estHours}h</span>
+                            </button>
+                          );
+                        })
+                      : group.map((n) => (
                           <NodeCard
                             key={n.id}
                             node={n}
@@ -539,102 +626,21 @@ export default function ProjectDetail({ id }: { id: string }) {
                             }
                           />
                         ))}
-                      </div>
-                    </section>
-                  ))
-                )}
-              </>
-            )}
-
-            {tab === "graph" && (
-              <KnowledgeGraph
-                nodes={project.nodes}
-                onOpen={(n) => setSheetNodeId(n.id)}
-              />
-            )}
-
-            {tab === "all" && (
-              <>
-                <button
-                  onClick={() => {
-                    setCompareMode((v) => !v);
-                    setSelectedIds([]);
-                  }}
-                  className={`w-full rounded-xl border py-2.5 text-xs font-medium ${
-                    compareMode
-                      ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                      : "border-slate-300 bg-white text-slate-600"
-                  }`}
-                >
-                  {compareMode ? "✓ 对比选择中（勾选 2~4 个知识点）· 点击退出" : "⚖️ 选择知识点进行异同对比"}
-                </button>
-                {(["core", "recommended", "extension"] as const).map((imp) => {
-                  const group = project.nodes.filter((n) => n.importance === imp);
-                  if (!group.length) return null;
-                  return (
-                    <section key={imp}>
-                      <div className="mb-2 flex items-center gap-2">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${IMPORTANCE_CLS[imp]}`}
-                        >
-                          {importanceLabel(imp)}
-                        </span>
-                        <span className="text-xs text-slate-400">{group.length} 项</span>
-                      </div>
-                      <div className="space-y-2.5">
-                        {compareMode
-                          ? group.map((n) => {
-                              const checked = selectedIds.includes(n.id);
-                              return (
-                                <button
-                                  key={n.id}
-                                  onClick={() =>
-                                    setSelectedIds((ids) =>
-                                      checked
-                                        ? ids.filter((x) => x !== n.id)
-                                        : ids.length >= 4
-                                          ? ids
-                                          : [...ids, n.id]
-                                    )
-                                  }
-                                  className={`flex w-full items-center gap-3 rounded-2xl p-3.5 text-left shadow-sm ${
-                                    checked ? "bg-indigo-50 ring-1 ring-indigo-400" : "bg-white"
-                                  }`}
-                                >
-                                  <span
-                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-bold ${
-                                      checked
-                                        ? "border-indigo-600 bg-indigo-600 text-white"
-                                        : "border-slate-300 bg-white text-transparent"
-                                    }`}
-                                  >
-                                    ✓
-                                  </span>
-                                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{n.name}</span>
-                                  <span className="shrink-0 text-xs text-slate-400">{n.estHours}h</span>
-                                </button>
-                              );
-                            })
-                          : group.map((n) => (
-                              <NodeCard
-                                key={n.id}
-                                node={n}
-                                busy={busy}
-                                onOpen={() => setSheetNodeId(n.id)}
-                                onMasteryChange={(m: Mastery) =>
-                                  run(() => setNodeMastery(id, n.id, m))
-                                }
-                              />
-                            ))}
-                      </div>
-                    </section>
-                  );
-                })}
-              </>
-            )}
-          </main>
-        </>
-      )}
+                  </div>
+                </section>
+              );
+            })}
+          </>
+        )}
+        <KnowledgeWorkspace
+          active={tab === "knowledge"}
+          project={project}
+          isMock={isMock}
+          onProject={applyProject}
+          onOpen={(node) => setSheetNodeId(node.id)}
+          onRoute={() => setTab("route")}
+        />
+      </main>
 
       {/* 节点详情抽屉 */}
       {sheetNode && (

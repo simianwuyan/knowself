@@ -18,6 +18,7 @@ const EDGE_COLORS = {
   default: "#64748b",
   prerequisite: "#1d4ed8",
   dependent: "#7e22ce",
+  suggestion: "#6366f1",
 };
 
 const MASTERY_STYLE: Record<string, { fill: string; stroke: string; label: string; glyph: string }> = {
@@ -76,9 +77,13 @@ function initialViewport(width: number, canvasWidth: number) {
 export default function KnowledgeGraph({
   nodes,
   onOpen,
+  learnedView = false,
+  previewIds,
 }: {
   nodes: KnowledgeNode[];
   onOpen: (node: KnowledgeNode) => void;
+  learnedView?: boolean;
+  previewIds?: ReadonlySet<string>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -188,10 +193,12 @@ export default function KnowledgeGraph({
   }
 
   const renderedEdges = edges.map((edge) => {
+    const preview = !!previewIds?.has(edge.targetId);
+    const highlighted = edge.targetId === selectedId || edge.sourceId === selectedId;
     const kind: keyof typeof EDGE_COLORS = edge.targetId === selectedId ? "prerequisite"
-      : edge.sourceId === selectedId ? "dependent" : "default";
-    return { ...edge, kind };
-  }).sort((a, b) => Number(a.kind !== "default") - Number(b.kind !== "default"));
+      : edge.sourceId === selectedId ? "dependent" : preview ? "suggestion" : "default";
+    return { ...edge, kind, preview, highlighted };
+  }).sort((a, b) => Number(a.highlighted) - Number(b.highlighted));
 
   return (
     <div>
@@ -234,9 +241,9 @@ export default function KnowledgeGraph({
                   key={JSON.stringify([edge.sourceId, edge.targetId])}
                   d={edge.path(selectedId)}
                   stroke={EDGE_COLORS[edge.kind]}
-                  strokeWidth={edge.kind === "default" ? 1.8 : 2.6}
-                  strokeDasharray={edge.backwards ? "5 4" : undefined}
-                  opacity={selectedId && edge.kind === "default" ? 0.2 : 1}
+                  strokeWidth={edge.highlighted ? 2.6 : 1.8}
+                  strokeDasharray={edge.backwards || edge.preview ? "5 4" : undefined}
+                  opacity={selectedId && !edge.highlighted ? 0.2 : 1}
                   fill="none"
                   markerEnd={`url(#${markerId}-${edge.kind})`}
                   pointerEvents="none"
@@ -249,6 +256,7 @@ export default function KnowledgeGraph({
                 .map((p) => {
                   const node = p.node;
                   const expanded = node.id === selectedId;
+                  const isPreview = !!previewIds?.has(node.id);
                   const w = p.w;
                   const h = expanded ? EXPANDED_NODE_HEIGHT : NODE_HEIGHT;
                   const st = MASTERY_STYLE[node.mastery] || MASTERY_STYLE.unknown;
@@ -268,8 +276,9 @@ export default function KnowledgeGraph({
                         width={w}
                         height={h}
                         rx="12"
-                        fill={st.fill}
-                        stroke={stroke}
+                        fill={isPreview ? "#eef2ff" : st.fill}
+                        stroke={isPreview ? EDGE_COLORS.suggestion : stroke}
+                        strokeDasharray={isPreview ? "5 4" : undefined}
                         strokeWidth={isFormula ? 2.6 : node.importance === "core" ? 2.2 : 1.2}
                         role="button"
                         tabIndex={0}
@@ -328,7 +337,7 @@ export default function KnowledgeGraph({
                             style={{ textDecoration: "underline" }}
                             role="button"
                             tabIndex={0}
-                            aria-label={`查看${node.name}详情`}
+                              aria-label={`查看${node.name}${isPreview ? "建议" : "详情"}`}
                             onClick={(ev) => {
                               ev.stopPropagation();
                               if (!suppressTap.current && !pan.current?.moved) onOpen(node);
@@ -340,7 +349,7 @@ export default function KnowledgeGraph({
                               }
                             }}
                           >
-                            详情 →
+                              {isPreview ? "建议 →" : "详情 →"}
                           </text>
                         </>
                       )}
@@ -389,7 +398,7 @@ export default function KnowledgeGraph({
               className="inline-block h-2.5 w-2.5 rounded-[3px]"
               style={{ background: v.fill, border: `1.5px solid ${v.stroke}` }}
             />
-            {v.label}
+            {learnedView && k === "unknown" ? "待自评" : v.label}
           </span>
         ))}
         <span className="flex items-center gap-1">
@@ -406,6 +415,7 @@ export default function KnowledgeGraph({
             <span className="font-medium text-purple-700">后续连线</span>
           </>
         )}
+        {!!previewIds?.size && <span className="font-medium text-indigo-700">虚线为建议关联</span>}
         <span className="ml-auto">点节点查看依赖 · 拖动平移 · 双指缩放</span>
       </div>
     </div>

@@ -10,14 +10,14 @@ import SettingsPage from "./components/SettingsPage";
 type Route =
   | { page: "list" }
   | { page: "new" }
-  | { page: "project"; id: string }
+  | { page: "project"; id: string; knowledge?: boolean }
   | { page: "settings" };
 
 function parseHash(): Route {
   const h = window.location.hash.replace(/^#\/?/, "");
   if (h.startsWith("project/")) {
-    const id = h.slice("project/".length);
-    if (id) return { page: "project", id };
+    const [id, section] = h.slice("project/".length).split("/");
+    if (id) return { page: "project", id, knowledge: section === "knowledge" };
   }
   if (h === "new") return { page: "new" };
   if (h === "settings") return { page: "settings" };
@@ -44,7 +44,10 @@ export default function App() {
       <div className="mx-auto min-h-full max-w-2xl bg-slate-50 text-slate-900 shadow-xl">
         {route.page === "list" && <ProjectList />}
         {route.page === "new" && <CreateProject />}
-        {route.page === "project" && <ProjectDetail key={route.id} id={route.id} />}
+        {route.page === "project" && (
+          <ProjectDetail key={route.knowledge ? `${route.id}/knowledge` : route.id}
+            id={route.id} startWithKnowledge={route.knowledge} />
+        )}
         {route.page === "settings" && <SettingsPage />}
       </div>
     </ToastProvider>

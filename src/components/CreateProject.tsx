@@ -105,7 +105,7 @@ export default function CreateProject() {
     }
   }
 
-  async function submit() {
+  async function submit(knowledgeOnly = false) {
     if (waitingForPaper) return;
     if (busy) return;
     if (mode === "paper") {
@@ -142,6 +142,10 @@ export default function CreateProject() {
         goal: goal.trim(),
         paper,
       });
+      if (knowledgeOnly) {
+        window.location.hash = `#/project/${project.id}/knowledge`;
+        return;
+      }
       await generateTree(project.id);
       toast(mode === "paper" ? "论文学习路线已生成" : "知识清单已生成", "success");
       window.location.hash = `#/project/${project.id}`;
@@ -316,7 +320,7 @@ export default function CreateProject() {
                     上一步
                   </button>
                   <button
-                    onClick={submit}
+                    onClick={() => void submit()}
                     className="rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white active:bg-indigo-700"
                   >
                     AI 生成论文学习路线
@@ -368,13 +372,22 @@ export default function CreateProject() {
             {STATUS_TEXTS[statusIdx]}
           </div>
         ) : (
-          <button
-            onClick={submit}
-            disabled={waitingForPaper}
-            className="w-full rounded-full bg-indigo-600 py-3.5 text-center text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 active:bg-indigo-700 disabled:opacity-50"
-          >
-            {waitingForPaper ? "正在获取论文正文…" : mode === "paper" ? "AI 生成论文学习路线" : "AI 生成知识清单"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {mode === "direction" && (
+              <button type="button" onClick={() => void submit(true)}
+                className="flex-1 whitespace-nowrap rounded-full border border-indigo-200 bg-white px-3 py-3.5 text-sm font-semibold text-indigo-700">
+                先盘点已学知识
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={waitingForPaper}
+              className="flex-1 whitespace-nowrap rounded-full bg-indigo-600 px-3 py-3.5 text-center text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 active:bg-indigo-700 disabled:opacity-50"
+            >
+              {waitingForPaper ? "正在获取论文正文…" : mode === "paper" ? "AI 生成论文学习路线" : "AI 生成知识清单"}
+            </button>
+          </div>
         )}
       </div>
     </div>

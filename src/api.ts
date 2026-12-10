@@ -59,6 +59,12 @@ export const createProject = (input: Parameters<Backend["createProject"]>[0]) =>
 
 export const generateTree = (id: string) => b().generateTree(id);
 
+export const reviewKnowledge = (id: string, input: Parameters<Backend["reviewKnowledge"]>[1]) =>
+  b().reviewKnowledge(id, input);
+
+export const saveKnowledge = (id: string, input: Parameters<Backend["saveKnowledge"]>[1]) =>
+  b().saveKnowledge(id, input);
+
 export const renameProject = (id: string, title: string) => b().renameProject(id, title);
 
 export const deleteProject = (id: string) => b().deleteProject(id);

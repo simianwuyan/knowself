@@ -30,6 +30,10 @@ export const serverBackend: Backend = {
 
   generateTree: (id) => rest.generateTree(id),
 
+  reviewKnowledge: (id, input) => rest.reviewKnowledge(id, input),
+
+  saveKnowledge: (id, input) => rest.saveKnowledge(id, input),
+
   renameProject: (id, title) => rest.renameProject(id, title),
 
   deleteProject: (id) => rest.deleteProject(id),

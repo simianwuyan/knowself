@@ -23,10 +23,12 @@ import {
   smartLiterature,
   nodeChat,
   compareChat,
+  reviewKnowledge,
 } from "./ai.js";
 import { mergePaperAnalysis } from "../shared/merge.ts";
 import { addRefinement, appendResources, mergeGeneratedTree } from "../shared/project-updates.ts";
 import { PAPER_ABSTRACT_LIMIT, PAPER_BODY_LIMIT } from "../shared/paper-excerpts.ts";
+import { mergeKnowledgeSelection } from "../shared/knowledge-inventory.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "..", "dist");
@@ -138,6 +140,18 @@ app.get("/api/projects/:id", wrap(async (req, res) => {
   const project = getProject(req.params.id);
   if (!project) return res.status(404).json({ error: "项目不存在" });
   ok(res, project);
+}));
+
+app.post("/api/projects/:id/knowledge/review", wrap(async (req, res) => {
+  const project = requireLatest(getProject(req.params.id), "项目不存在");
+  ok(res, await reviewKnowledge(project, req.body));
+}));
+
+app.post("/api/projects/:id/knowledge", wrap(async (req, res) => {
+  const project = requireLatest(getProject(req.params.id), "项目不存在");
+  const result = mergeKnowledgeSelection(project, req.body);
+  if (result.count) saveProject(project);
+  ok(res, { project, ...result });
 }));
 
 app.patch("/api/projects/:id", wrap(async (req, res) => {
@@ -438,7 +452,7 @@ app.get(/^\/(?!api(\/|$)).*/, (req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  if (err.status === 404) return res.status(404).json({ error: err.message });
+  if (err.status === 400 || err.status === 404) return res.status(err.status).json({ error: err.message });
   console.error("[API Error]", err.message);
   res.status(500).json({ error: err.message || "服务器内部错误" });
 });

@@ -52,6 +52,8 @@ export interface KnowledgeNode {
   excerptSource?: PaperExcerptSource;
   /** 已完成细化，原节点及其学习记录仍保留。 */
   expanded?: boolean;
+  /** 已确认学过的来源。掌握度仍使用 mastery 字段。 */
+  learnedFrom?: "manual" | "notes";
   /** AI 学习卡：概括 + 自测题（用户点进知识点后按需生成） */
   study?: StudyCard;
   /** 与 AI 的讨论记录（最新在尾部，存储时裁剪至最近 40 条） */
@@ -175,4 +177,41 @@ export interface TreeResult {
   title: string;
   summary: string;
   nodes: Omit<KnowledgeNode, "id" | "mastery">[];
+}
+
+export interface LearnedKnowledgeItem {
+  name: string;
+  description?: string;
+  evidence?: string;
+  prereqs: string[];
+  existingId?: string;
+  mastery?: Mastery;
+}
+
+export type KnowledgeSuggestionKind = "foundation" | "deepen" | "apply";
+
+export interface KnowledgeSuggestion {
+  name: string;
+  description: string;
+  reason: string;
+  kind: KnowledgeSuggestionKind;
+  related: string[];
+  prereqs: string[];
+  estHours: number;
+}
+
+export type KnowledgeReviewRequest = { kind: "inventory"; notes: string } | { kind: "expansion" };
+
+export type KnowledgeReview =
+  | { kind: "inventory"; items: LearnedKnowledgeItem[] }
+  | { kind: "expansion"; items: KnowledgeSuggestion[] };
+
+export type KnowledgeSelection =
+  | { kind: "inventory"; source: "manual" | "notes"; items: LearnedKnowledgeItem[] }
+  | { kind: "expansion"; items: KnowledgeSuggestion[] };
+
+export interface KnowledgeCommit {
+  project: Project;
+  count: number;
+  skippedCycles: number;
 }

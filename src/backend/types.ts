@@ -10,6 +10,7 @@ import type {
   SettingsView,
 } from "../types";
 import type { LiteratureGroup } from "../../shared/lit-recommend";
+import type { KnowledgeCommit, KnowledgeReview, KnowledgeReviewRequest, KnowledgeSelection } from "../../shared/types";
 
 export type KeyLockState = "none" | "unlocked" | "locked";
 
@@ -51,6 +52,8 @@ export interface Backend {
     paper?: ProjectPaper;
   }): Promise<Project>;
   generateTree(id: string): Promise<Project>;
+  reviewKnowledge(id: string, input: KnowledgeReviewRequest): Promise<KnowledgeReview>;
+  saveKnowledge(id: string, input: KnowledgeSelection): Promise<KnowledgeCommit>;
   renameProject(id: string, title: string): Promise<Project>;
   deleteProject(id: string): Promise<null>;
   setNodeMastery(projectId: string, nodeId: string, mastery: string): Promise<Project>;

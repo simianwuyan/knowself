@@ -19,9 +19,11 @@ import {
   compareNodesAI,
   generateStudyCardAI,
   nodeChatAI,
+  reviewKnowledgeAI,
   compareChatAI,
 } from "../../shared/ai-client";
 import { mergePaperAnalysis } from "../../shared/merge";
+import { mergeKnowledgeSelection } from "../../shared/knowledge-inventory";
 import { addRefinement, appendResources, markProjectUpdated, mergeGeneratedTree } from "../../shared/project-updates";
 import { smartLiterature as smartLiteratureAI } from "../../shared/lit-recommend";
 import { encryptWithPin, decryptWithPin } from "../crypto";
@@ -239,6 +241,24 @@ export const localBackend: Backend = {
 
   async fetchProject(id) {
     return loadProject(id);
+  },
+
+  async reviewKnowledge(id, input) {
+    const project = loadProject(id);
+    const { settings, useMock } = settingsWith();
+    return reviewKnowledgeAI(settings, useMock, project, input);
+  },
+
+  async saveKnowledge(id, input) {
+    return writeProjects(() => {
+      const project = loadProject(id);
+      const result = mergeKnowledgeSelection(project, input);
+      if (result.count) {
+        markProjectUpdated(project);
+        putProject(project);
+      }
+      return { project, ...result };
+    });
   },
 
   async createProject(input) {
